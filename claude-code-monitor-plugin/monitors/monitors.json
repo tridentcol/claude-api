@@ -1,0 +1,8 @@
+[
+  {
+    "name": "claude-code-monitor-bridge",
+    "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/bridge-server.js\"",
+    "description": "Local HTTP bridge (default port 4317) mirroring live Claude Code session status for an external device or webpage on your LAN",
+    "when": "always"
+  }
+]

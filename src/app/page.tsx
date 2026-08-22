@@ -1,5 +1,6 @@
 import Link from "next/link";
 import HeroPreview from "@/components/HeroPreview";
+import TerminalDevicePreview from "@/components/TerminalDevicePreview";
 
 const STEPS = [
   {
@@ -71,12 +72,17 @@ export default function Home() {
         >
           CLAUDE_MONITOR
         </span>
-        <Link
-          href="/probar"
-          className="rounded-full border border-cyan-500/40 px-4 py-1.5 text-sm text-cyan-300 transition hover:bg-cyan-500/10"
-        >
-          Pruébalo →
-        </Link>
+        <div className="flex items-center gap-4">
+          <Link href="/flash" className="text-sm text-neutral-400 transition hover:text-neutral-200">
+            Conectar dispositivo
+          </Link>
+          <Link
+            href="/probar"
+            className="rounded-full border border-cyan-500/40 px-4 py-1.5 text-sm text-cyan-300 transition hover:bg-cyan-500/10"
+          >
+            Pruébalo →
+          </Link>
+        </div>
       </nav>
 
       {/* Hero */}
@@ -116,6 +122,46 @@ export default function Home() {
 
         <div className="flex justify-center lg:justify-end">
           <HeroPreview />
+        </div>
+      </section>
+
+      {/* Claude Code Monitor — the terminal-status device */}
+      <section className="relative z-10 border-t border-neutral-900 px-6 py-20 sm:px-10">
+        <div className="mx-auto grid max-w-6xl grid-cols-1 items-center gap-12 lg:grid-cols-[1fr_1fr]">
+          <div className="flex justify-center lg:order-2 lg:justify-end">
+            <TerminalDevicePreview />
+          </div>
+          <div className="lg:order-1">
+            <span className="inline-block rounded-full border border-neutral-800 px-3 py-1 font-mono text-[11px] tracking-wide text-neutral-400">
+              {"// nuevo · monitor de terminal"}
+            </span>
+            <h2
+              className="mt-6 text-4xl text-neutral-50 sm:text-5xl"
+              style={{ fontFamily: "var(--font-terminal)" }}
+            >
+              Claude Code Monitor
+            </h2>
+            <p className="mt-4 max-w-md text-sm leading-relaxed text-neutral-400">
+              El mismo dispositivo, otra fuente de datos: en vez de claude.ai, muestra el estado
+              en vivo de tu terminal de Claude Code — trabajando, listo, o esperando tu
+              respuesta — con un ritmo de beep distinto para cada uno. Sin sessionKey, sin
+              backend público: todo corre en tu propia red.
+            </p>
+            <div className="mt-8 flex flex-wrap items-center gap-4">
+              <Link
+                href="/flash"
+                className="rounded-lg bg-cyan-400 px-6 py-3 text-sm font-semibold text-black transition hover:bg-cyan-300"
+              >
+                Conecta tu dispositivo →
+              </Link>
+              <Link
+                href="/terminal"
+                className="text-sm text-neutral-400 underline decoration-neutral-700 underline-offset-4 hover:text-neutral-200"
+              >
+                Probarlo en el navegador
+              </Link>
+            </div>
+          </div>
         </div>
       </section>
 

@@ -44,3 +44,6 @@ next-env.d.ts
 # firmware (PlatformIO)
 firmware/**/.pio/
 firmware/**/include/secrets.h
+
+# firmware (Arduino IDE build cache, when "build files in sketch folder" is on)
+firmware/**/arduino-ide/**/build/

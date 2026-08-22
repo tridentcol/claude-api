@@ -1,0 +1,15 @@
+{
+  "name": "claude-api",
+  "owner": { "name": "tridentcol" },
+  "plugins": [
+    {
+      "name": "claude-code-monitor",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/tridentcol/claude-api",
+        "path": "claude-code-monitor-plugin"
+      },
+      "description": "Mirrors your live Claude Code terminal session (working/ready/needs-you status, project, model, tokens) to an external device or webpage over your LAN. Zero manual settings.json editing."
+    }
+  ]
+}

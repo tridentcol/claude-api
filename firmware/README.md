@@ -1,5 +1,48 @@
 # Firmware — Claude Session Monitor
 
+Two different monitors live here, each with its own data source and its
+own firmware:
+
+| | Claude Code Terminal Monitor | claude.ai Usage Monitor |
+|---|---|---|
+| Shows | Live terminal status: working/ready/needs-you, project, model, running tool | claude.ai's 5-hour/7-day session window usage % |
+| Data source | Your own Mac, over your LAN (a local bridge — see below) | claude.ai's internal usage endpoint, via the deployed web app |
+| Credentials needed | None | Your claude.ai `sessionKey` + Org ID |
+| Sketch | `lcd1602-esp32c3/arduino-ide/ClaudeCodeMonitorLCD/` | `lcd1602-esp32c3/src/main.cpp`, `oled-esp32c3/`, `tft-esp32c3/` (PlatformIO) |
+| Easiest setup | [Flash from your browser](#claude-code-terminal-monitor--easiest-setup) + the [Claude Code plugin](../claude-code-monitor-plugin/) | See [claude.ai credentials](#claudeai-credentials) below |
+
+## Claude Code Terminal Monitor — easiest setup
+
+No Arduino IDE, no manual `~/.claude/settings.json` editing:
+
+1. **Flash the firmware from your browser** — no software to install. Open
+   your deployed web app's `/flash` page (Chrome or Edge on desktop; Web
+   Serial isn't available on Safari or mobile), connect the ESP32 by USB,
+   click **Connect**. The bill of materials and wiring are the same as the
+   LCD 16×2 variant below.
+2. **Install the bridge as a Claude Code plugin** on the Mac that runs
+   Claude Code — see [`claude-code-monitor-plugin/README.md`](../claude-code-monitor-plugin/README.md):
+   ```
+   /plugin marketplace add tridentcol/claude-api
+   /plugin install claude-code-monitor@claude-api
+   ```
+   This starts a local bridge server (port 4317) automatically and wires
+   every hook it needs — nothing to hand-edit. (Prefer running the repo's
+   own `npm run dev` instead? The device works the same way against
+   `http://<your-mac-ip>:3000` — see `src/app/api/hook/route.ts`.)
+3. On first boot the device opens its own WiFi network
+   (`ClaudeCodeMonitor-Setup`) — connect from your phone, pick your WiFi,
+   and set **Bridge URL** to `http://<your-mac-ip>:4317` (plugin) or `:3000`
+   (`npm run dev`). Find your Mac's LAN IP with `ipconfig getifaddr en0`.
+
+Prefer building from source in Arduino IDE instead of the browser flasher?
+Open `lcd1602-esp32c3/arduino-ide/ClaudeCodeMonitorLCD/ClaudeCodeMonitorLCD.ino`
+directly — same code the browser flasher's binary is built from.
+
+---
+
+## claude.ai Usage Monitor
+
 Three PlatformIO projects, same behavior: poll `/api/session` on a deployed
 web app, show % of your claude.ai 5-hour session window + % of your 7-day
 window consumed.

@@ -1,0 +1,6 @@
+{
+  "name": "claude-code-monitor",
+  "description": "Mirrors your live Claude Code terminal session (working/ready/needs-you status, project, model, tokens) to an external device or webpage over your LAN. Zero manual settings.json editing.",
+  "version": "1.0.0",
+  "author": { "name": "tridentcol" }
+}

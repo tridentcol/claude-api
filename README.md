@@ -79,6 +79,23 @@ exact pin wiring, and flashing instructions for all three variants: a 16×2
 character LCD MVP, a small monochrome OLED, and a bigger color TFT variant
 with a buzzer and two buttons.
 
+## Claude Code Terminal Monitor (a second, separate monitor)
+
+A different feature living in this same repo: instead of claude.ai usage,
+this one mirrors a **live local Claude Code terminal session** — working /
+ready / needs-you status, project, model, running tool — to the same kind
+of physical device, over your LAN. No sessionKey, no claude.ai, no Vercel
+involved.
+
+- **Try it in the browser first**: [`/terminal`](http://localhost:3000/terminal)
+  (run `npm run dev`, leave the tab open while you work).
+- **Flash the physical device from your browser**, no Arduino IDE: see
+  [`/flash`](http://localhost:3000/flash) once deployed, or
+  [firmware/README.md § Claude Code Terminal Monitor](firmware/README.md#claude-code-terminal-monitor--easiest-setup).
+- **Install the bridge as a one-command Claude Code plugin** — no manual
+  `~/.claude/settings.json` editing: see
+  [`claude-code-monitor-plugin/README.md`](claude-code-monitor-plugin/README.md).
+
 ## Stack
 
 Next.js 16 (App Router) · TypeScript · Tailwind CSS

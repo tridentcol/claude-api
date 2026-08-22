@@ -1,0 +1,59 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "matcher": "", "hooks": [
+        { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-forward.sh\" session_start" }
+      ]}
+    ],
+    "SessionEnd": [
+      { "matcher": "", "hooks": [
+        { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-forward.sh\" session_end" }
+      ]}
+    ],
+    "UserPromptSubmit": [
+      { "matcher": "", "hooks": [
+        { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-forward.sh\" working" }
+      ]}
+    ],
+    "PreToolUse": [
+      { "matcher": "", "hooks": [
+        { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-forward.sh\" tool_start" }
+      ]}
+    ],
+    "PostToolUse": [
+      { "matcher": "", "hooks": [
+        { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-forward.sh\" tool_end" }
+      ]}
+    ],
+    "PostToolUseFailure": [
+      { "matcher": "", "hooks": [
+        { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-forward.sh\" tool_failed" }
+      ]}
+    ],
+    "PreCompact": [
+      { "matcher": "", "hooks": [
+        { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-forward.sh\" compacting" }
+      ]}
+    ],
+    "PostCompact": [
+      { "matcher": "", "hooks": [
+        { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-forward.sh\" compacted" }
+      ]}
+    ],
+    "PermissionRequest": [
+      { "matcher": "", "hooks": [
+        { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-forward.sh\" question" }
+      ]}
+    ],
+    "Notification": [
+      { "matcher": "", "hooks": [
+        { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-forward.sh\" question" }
+      ]}
+    ],
+    "Stop": [
+      { "matcher": "", "hooks": [
+        { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-forward.sh\" ready" }
+      ]}
+    ]
+  }
+}
