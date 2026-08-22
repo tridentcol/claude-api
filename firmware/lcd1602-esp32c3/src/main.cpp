@@ -5,18 +5,24 @@
 // Nothing is hardcoded: on first boot (or after a config reset) the device
 // opens its own WiFi access point with a captive setup portal. Whoever is
 // setting it up connects with a phone, picks their WiFi network, and enters
-// the URL of *their own* deployment of this repo's web app (see the root
-// README's "Deploy to Vercel" section). Both are then stored on-device and
-// reused on every future boot — no recompiling/reflashing per person.
+// the URL of *their own* deployment of this repo's web app plus their own
+// claude.ai sessionKey + Org ID (see the root README's "Deploy to Vercel"
+// section and firmware/README.md § claude.ai credentials). All three are
+// then stored on-device and reused on every future boot — no
+// recompiling/reflashing per person.
 //
-// Row 0: "TOK <session tokens>" + a 1-char status indicator (* live,
-//        D demo/mock backend, x last poll failed).
+// IMPORTANT: this reads claude.ai's own internal, undocumented usage
+// endpoint (not the official Anthropic API) via the backend proxy. It can
+// change or be blocked without notice — see firmware/README.md.
+//
+// Row 0: "5H <percent>" of the rolling 5-hour claude.ai session window, +
+//        a 1-char status indicator (* live, D demo/mock backend, x last
+//        poll failed).
 // Row 1: a 10-cell *analog* bar (5 fill levels per cell via custom
 //        characters — 50 steps of resolution, not just 10 on/off blocks)
-//        + percent of the Claude API rate-limit window consumed this
-//        session, e.g. "[▉▉▉▍      ] 62%".
-// Beeps the buzzer once when that percent first crosses 80%. Plays a short
-// sweep animation once, right after WiFi connects, purely for flair.
+//        + percent of the 7-day window consumed, e.g. "[▉▉▉▍      ] 62%".
+// Beeps the buzzer once when the 5-hour window first crosses 80%. Plays a
+// short sweep animation once, right after WiFi connects, purely for flair.
 //
 // See firmware/README.md for wiring.
 
@@ -47,8 +53,11 @@ LiquidCrystal_I2C *lcd = nullptr;
 Preferences prefs;
 
 char backendUrl[128] = "";
-unsigned long sessionTokens = 0;
-int ratePercent = 0;
+char sessionKey[220] = "";
+char orgId[48] = "";
+int fiveHourPercent = 0;
+int sevenDayPercent = 0;
+long resetEpoch = 0; // 0 = unknown
 bool lastPollOk = false;
 bool inMockMode = false;
 bool alerted = false;
@@ -132,8 +141,16 @@ void runSetupPortal() {
 
   WiFiManagerParameter backendParam("backend", "Backend URL (Vercel)",
                                      backendUrl, sizeof(backendUrl) - 1);
+  WiFiManagerParameter sessionKeyParam(
+      "sessionkey", "claude.ai sessionKey", sessionKey,
+      sizeof(sessionKey) - 1);
+  WiFiManagerParameter orgIdParam("orgid", "claude.ai Org ID", orgId,
+                                   sizeof(orgId) - 1);
+
   WiFiManager wm;
   wm.addParameter(&backendParam);
+  wm.addParameter(&sessionKeyParam);
+  wm.addParameter(&orgIdParam);
   wm.setConfigPortalTimeout(300);
 
   bool connected = wm.autoConnect(SETUP_AP_NAME);
@@ -144,7 +161,11 @@ void runSetupPortal() {
   }
 
   strncpy(backendUrl, backendParam.getValue(), sizeof(backendUrl) - 1);
+  strncpy(sessionKey, sessionKeyParam.getValue(), sizeof(sessionKey) - 1);
+  strncpy(orgId, orgIdParam.getValue(), sizeof(orgId) - 1);
   prefs.putString("backend", backendUrl);
+  prefs.putString("sessionKey", sessionKey);
+  prefs.putString("orgId", orgId);
 
   showLines("WiFi OK", WiFi.localIP().toString());
   configTime(0, 0, "pool.ntp.org", "time.nist.gov");
@@ -160,7 +181,8 @@ void pollSession() {
   http.setTimeout(15000);
 
   JsonDocument reqDoc;
-  reqDoc["message"] = "ok";
+  reqDoc["sessionKey"] = sessionKey;
+  reqDoc["orgId"] = orgId;
   reqDoc["turn"] = turn;
   String body;
   serializeJson(reqDoc, body);
@@ -184,15 +206,13 @@ void pollSession() {
   lastPollOk = true;
   inMockMode = String(doc["mode"] | "live") == "mock";
 
-  unsigned long inTok = doc["usage"]["inputTokens"] | 0;
-  unsigned long outTok = doc["usage"]["outputTokens"] | 0;
-  unsigned long cacheCreate = doc["usage"]["cacheCreationInputTokens"] | 0;
-  unsigned long cacheRead = doc["usage"]["cacheReadInputTokens"] | 0;
-  sessionTokens += inTok + outTok + cacheCreate + cacheRead;
+  fiveHourPercent = doc["fiveHour"]["utilization"] | 0;
+  sevenDayPercent = doc["sevenDay"]["utilization"] | 0;
 
-  ratePercent = doc["rateLimits"]["tokens"]["percentUsed"] | 0;
+  const char *resetStr = doc["fiveHour"]["resetsAt"] | nullptr;
+  resetEpoch = resetStr ? parseIso8601Utc(resetStr) : 0;
 
-  if (ratePercent >= ALERT_THRESHOLD_PERCENT) {
+  if (fiveHourPercent >= ALERT_THRESHOLD_PERCENT) {
     if (!alerted) {
       beep(300);
       alerted = true;
@@ -205,14 +225,15 @@ void pollSession() {
 void drawSession() {
   char statusChar = lastPollOk ? (inMockMode ? 'D' : '*') : 'x';
 
-  String tokStr = String(sessionTokens);
-  if (tokStr.length() > 11) tokStr = tokStr.substring(0, 11);
-  while (tokStr.length() < 11) tokStr += ' ';
-  String row0 = "TOK " + tokStr + statusChar;
+  char pct5h[6];
+  snprintf(pct5h, sizeof(pct5h), "%d%%", fiveHourPercent);
+  String pct5hStr = String(pct5h);
+  while (pct5hStr.length() < 11) pct5hStr += ' ';
+  String row0 = "5H " + pct5hStr + statusChar;
 
-  int subUnits = (int)(50.0 * ratePercent / 100.0 + 0.5);
+  int subUnits = (int)(50.0 * sevenDayPercent / 100.0 + 0.5);
   char pct[6];
-  snprintf(pct, sizeof(pct), "%3d%%", ratePercent);
+  snprintf(pct, sizeof(pct), "%3d%%", sevenDayPercent);
 
   lcd->clear();
   lcd->setCursor(0, 0);
@@ -269,10 +290,15 @@ void setup() {
   lcd->createChar(4, level4);
 
   prefs.begin("claude-mon", false);
-  String saved = prefs.getString("backend", "");
-  saved.toCharArray(backendUrl, sizeof(backendUrl));
+  String savedBackend = prefs.getString("backend", "");
+  savedBackend.toCharArray(backendUrl, sizeof(backendUrl));
+  String savedKey = prefs.getString("sessionKey", "");
+  savedKey.toCharArray(sessionKey, sizeof(sessionKey));
+  String savedOrg = prefs.getString("orgId", "");
+  savedOrg.toCharArray(orgId, sizeof(orgId));
 
-  while (WiFi.status() != WL_CONNECTED || strlen(backendUrl) == 0) {
+  while (WiFi.status() != WL_CONNECTED || strlen(backendUrl) == 0 ||
+         strlen(sessionKey) == 0 || strlen(orgId) == 0) {
     runSetupPortal();
   }
 

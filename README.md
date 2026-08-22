@@ -1,72 +1,75 @@
 # claude-api — Claude Session Monitor
 
 Physical device concept: a tiny, WiFi-connected screen that shows how much
-of the current Claude API rate-limit window a session has consumed. This
+of your claude.ai session you've used — the same rolling 5-hour and 7-day
+windows the claude.ai web app shows you when you're near your limit. This
 repo has two parts:
 
 1. **Web demo** (this Next.js app) — a virtual, in-browser preview of the
-   device screen. It makes real calls to `client.messages.create` and reads
-   the `anthropic-ratelimit-*` response headers, the only place the API
-   reports current rate-limit consumption.
+   device screen. It proxies to claude.ai's own usage endpoint and shows
+   the same numbers claude.ai's UI does.
 2. **Firmware** (`/firmware`) — ESP32-based device code (16×2 LCD, OLED, or
    TFT variants) that polls the same `/api/session` endpoint over WiFi and
    draws the same numbers on a real screen.
 
-## Reproducible by anyone — no hardcoded API key or WiFi
+## ⚠ Not an official Anthropic API
 
-Nobody's credentials live in this repo or in any firmware binary. Two
+This reads `claude.ai/api/organizations/{orgId}/usage` — an **internal,
+undocumented endpoint** the claude.ai web app itself calls to render its
+usage banners. It is not part of the public Anthropic API, has no support
+guarantee, and can change or be blocked at any time without notice.
+
+The credential it needs is your claude.ai **sessionKey** cookie — this is
+equivalent to being logged in as you, not a scoped API key. Never share it
+with anyone or anything you don't fully trust. See
+[`/probar`](#probar-web) for exactly how to get it, and treat it the same
+way you'd treat your claude.ai password.
+
+## Reproducible by anyone — no hardcoded credentials
+
+Nobody's sessionKey lives in this repo or in any firmware binary. Two
 independent steps, each person does both for themselves:
 
 1. **Backend**: click **Deploy to Vercel** below to get your own copy of
-   the web app, with your own `ANTHROPIC_API_KEY` as a private environment
-   variable on your own Vercel project. Your key never touches anyone
-   else's server, and it's never sent to or stored on the physical device.
+   the web app. No environment variables or secrets are required — it's a
+   stateless proxy that only forwards the sessionKey/Org ID *you* send it,
+   per request, and never stores them.
 2. **Device**: flash the same firmware (unmodified — no `secrets.h`, no
    recompiling) and configure it from your phone the first time it boots,
-   via its own WiFi setup portal. See
-   [firmware/README.md § First boot](firmware/README.md#first-boot-the-setup-portal).
+   via its own WiFi setup portal, entering your own sessionKey + Org ID.
+   See [firmware/README.md § First boot](firmware/README.md#first-boot-the-setup-portal).
 
-That's the whole model: your Vercel deployment holds your Anthropic key;
-your device only knows your WiFi password and the URL of your deployment,
-both entered by you, on your device, never checked into any file.
-
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Ftridentcol%2Fclaude-api&env=ANTHROPIC_API_KEY&envDescription=Anthropic%20API%20key%20used%20by%20the%20Claude%20Session%20Monitor%20demo&envLink=https%3A%2F%2Fplatform.claude.com%2Fsettings%2Fkeys&project-name=claude-session-monitor&repository-name=claude-session-monitor)
-
-(If the button doesn't prompt for the key automatically: after import, go
-to Project Settings → Environment Variables and add `ANTHROPIC_API_KEY`
-yourself, then redeploy.)
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Ftridentcol%2Fclaude-api&project-name=claude-session-monitor&repository-name=claude-session-monitor)
 
 ## Web demo
 
 ```bash
 npm install
-cp .env.example .env.local   # add ANTHROPIC_API_KEY to leave demo/mock mode
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). Without
-`ANTHROPIC_API_KEY` set, the page runs in mock mode with simulated numbers
-so the UI is inspectable with zero setup; add the key to switch to real
-Claude API calls.
+Open [http://localhost:3000](http://localhost:3000). Without a sessionKey +
+Org ID, the page runs in mock mode with simulated numbers so the UI is
+inspectable with zero setup.
 
-`POST /api/session` — sends one short turn to Claude (`claude-opus-5`),
-returns the reply plus:
+`POST /api/session` — proxies to `claude.ai/api/organizations/{orgId}/usage`
+using the `sessionKey`/`orgId` in the request body, and returns:
 
-- `usage` — tokens for that single request
-- `rateLimits.{requests,tokens,inputTokens,outputTokens}` — parsed
-  `anthropic-ratelimit-*` headers (limit / remaining / percentUsed / reset)
+- `fiveHour.{utilization,resetsAt}` — % of the rolling 5-hour session window
+- `sevenDay.{utilization,resetsAt}` — % of the 7-day window
+- `sevenDaySonnet` / `sevenDayOpus` — optional per-model breakdowns, when
+  claude.ai includes them
 
-The page accumulates `usage` across turns client-side into "session
-tokens" and renders the rate-limit percentage as a progress bar, in two
-skins: a monochrome 128×64 OLED emulation and a color 240×240 TFT
-emulation.
+The page renders both percentages as progress bars/big numbers, in three
+skins: a 16×2 LCD emulation, a monochrome 128×64 OLED emulation, and a
+color 240×240 TFT emulation. See [`/probar`](#probar-web) to get your own
+sessionKey and Org ID from your browser's DevTools.
 
 ## Deploy (CLI alternative to the button above)
 
 ```bash
 vercel deploy        # preview
 vercel deploy --prod # production
-vercel env add ANTHROPIC_API_KEY
 ```
 
 ## Firmware
@@ -78,4 +81,4 @@ with a buzzer and two buttons.
 
 ## Stack
 
-Next.js 16 (App Router) · TypeScript · Tailwind CSS · `@anthropic-ai/sdk`
+Next.js 16 (App Router) · TypeScript · Tailwind CSS

@@ -5,7 +5,7 @@ const STEPS = [
   {
     n: "01",
     title: "Despliega tu backend",
-    body: "Un clic en Vercel, pegas tu propia Anthropic API key como variable de entorno. Nunca toca el dispositivo ni este repo.",
+    body: "Un clic en Vercel — no necesita ninguna key de por vida, solo actúa de proxy hacia claude.ai. Nunca toca el dispositivo ni este repo.",
   },
   {
     n: "02",
@@ -15,7 +15,7 @@ const STEPS = [
   {
     n: "03",
     title: "Configura desde el celular",
-    body: "Al encender, el dispositivo abre su propio portal WiFi. Eliges tu red y pegas la URL de tu backend. Listo, para siempre.",
+    body: "Al encender, el dispositivo abre su propio portal WiFi. Eliges tu red y pegas tu sessionKey de claude.ai + la URL de tu backend. Listo, para siempre.",
   },
 ];
 
@@ -44,11 +44,14 @@ const SCREENS = [
 ];
 
 const FEATURES = [
-  ["Cero credenciales hardcodeadas", "Ni WiFi ni API key viven en el firmware o el repo. Cada quien configura las suyas."],
-  ["% real, no estimado", "Lee los headers anthropic-ratelimit-* de la propia API — el mismo dato que usa la consola de Anthropic."],
-  ["Alerta con buzzer", "Beep cuando tu sesión cruza el 80% del rate limit, para que no te enteres a la mala."],
+  ["Cero credenciales hardcodeadas", "Ni WiFi ni sessionKey viven en el firmware o el repo. Cada quien configura las suyas."],
+  ["El mismo dato que ves en claude.ai", "Lee directamente el endpoint que usa la propia web para tu banner de límite — ventanas de 5h y 7 días, no una estimación."],
+  ["Alerta con buzzer", "Beep cuando tu sesión cruza el 80% de la ventana de 5h, para que no te enteres a la mala."],
   ["Reproducible por cualquiera", "Portal de configuración WiFi de fábrica. Flashea una vez, cualquiera lo hace suyo."],
 ];
+
+const RISK_NOTE =
+  "Esto usa un endpoint interno de claude.ai, no una API oficial de Anthropic. No está documentado, no tiene garantía de soporte, y Anthropic puede cambiarlo o bloquearlo sin aviso. Tu sessionKey equivale a tu sesión iniciada — nunca lo compartas fuera de tu propio backend.";
 
 export default function Home() {
   return (
@@ -89,18 +92,18 @@ export default function Home() {
             El consumo de tu sesión, clavado en la pared.
           </h1>
           <p className="mt-6 max-w-md text-base leading-relaxed text-neutral-400">
-            Un dispositivo diminuto con WiFi que se conecta a la API de
-            Claude y muestra, en vivo, cuántos tokens llevas y qué tan cerca
-            estás de tu rate limit — desde un LCD de tienda de barrio hasta
-            un TFT a color. Sin nada hardcodeado: cada persona lo configura
-            para sí misma en un minuto.
+            Un dispositivo diminuto con WiFi que se conecta directo a tu
+            cuenta de claude.ai y muestra, en vivo, qué tan cerca estás de tu
+            límite de sesión (5h) y de la ventana semanal — desde un LCD de
+            tienda de barrio hasta un TFT a color. Sin nada hardcodeado: cada
+            persona lo configura para sí misma en un minuto.
           </p>
           <div className="mt-8 flex flex-wrap items-center gap-4">
             <Link
               href="/probar"
               className="rounded-lg bg-cyan-400 px-6 py-3 text-sm font-semibold text-black transition hover:bg-cyan-300"
             >
-              Pruébalo ahora con tu API key
+              Pruébalo ahora con tu cuenta
             </Link>
             <a
               href="#como-funciona"
@@ -213,6 +216,18 @@ export default function Home() {
         </div>
       </section>
 
+      {/* Risk disclosure */}
+      <section className="relative z-10 border-t border-neutral-900 px-6 py-16 sm:px-10">
+        <div className="mx-auto max-w-6xl rounded-2xl border border-amber-500/25 bg-amber-500/5 p-8">
+          <h2 className="text-sm font-semibold uppercase tracking-widest text-amber-300">
+            ⚠ No es una API oficial de Anthropic
+          </h2>
+          <p className="mt-3 max-w-3xl text-sm leading-relaxed text-amber-100/80">
+            {RISK_NOTE}
+          </p>
+        </div>
+      </section>
+
       {/* Final CTA */}
       <section className="relative z-10 border-t border-neutral-900 px-6 py-20 sm:px-10">
         <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-6 rounded-2xl border border-cyan-500/20 bg-cyan-500/5 p-10 sm:flex-row sm:items-center">
@@ -221,7 +236,7 @@ export default function Home() {
               className="text-3xl text-neutral-50"
               style={{ fontFamily: "var(--font-terminal)" }}
             >
-              ¿Tienes tu propia API key?
+              ¿Quieres ver tu propio consumo?
             </h2>
             <p className="mt-2 text-sm text-neutral-400">
               Pruébalo ahora mismo, sin desplegar nada — un minuto y ya ves

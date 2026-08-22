@@ -1,21 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { SessionUsage } from "@/lib/types";
+import type { ClaudeAiUsage } from "@/lib/types";
 
 export type DeviceSkin = "oled" | "tft" | "lcd";
 
 type Props = {
   skin: DeviceSkin;
-  data: SessionUsage | null;
-  sessionTokens: number;
+  data: ClaudeAiUsage | null;
   connected: boolean;
   loading: boolean;
 };
-
-function formatNumber(n: number): string {
-  return n.toLocaleString("en-US");
-}
 
 function formatCountdown(resetIso: string | null | undefined): string {
   if (!resetIso) return "--:--";
@@ -38,25 +33,10 @@ function useCountdown(resetIso: string | null | undefined): string {
   return label;
 }
 
-function shortModel(model: string): string {
-  if (model.includes("opus")) return "OPUS 5";
-  if (model.includes("sonnet")) return "SONNET 5";
-  if (model.includes("haiku")) return "HAIKU 4.5";
-  if (model.includes("fable")) return "FABLE 5";
-  return model.toUpperCase();
-}
-
-export default function DeviceScreen({
-  skin,
-  data,
-  sessionTokens,
-  connected,
-  loading,
-}: Props) {
-  const percent = data?.rateLimits.tokens.percentUsed ?? 0;
-  const reqPercent = data?.rateLimits.requests.percentUsed ?? 0;
-  const countdown = useCountdown(data?.rateLimits.tokens.reset);
-  const model = data ? shortModel(data.model) : "----";
+export default function DeviceScreen({ skin, data, connected, loading }: Props) {
+  const fiveHour = data?.fiveHour.utilization ?? 0;
+  const sevenDay = data?.sevenDay.utilization ?? 0;
+  const countdown = useCountdown(data?.fiveHour.resetsAt);
 
   if (skin === "oled") {
     return (
@@ -79,40 +59,32 @@ export default function DeviceScreen({
               style={{ fontFamily: "var(--font-pixel)" }}
             >
               <div className="flex items-center justify-between text-[10px] oled-glow">
-                <span>CLAUDE·{model}</span>
-                <span
-                  className={
-                    connected
-                      ? "text-cyan-300 oled-glow"
-                      : "text-cyan-700"
-                  }
-                >
+                <span>CLAUDE·AI</span>
+                <span className={connected ? "text-cyan-300 oled-glow" : "text-cyan-700"}>
                   {connected ? (loading ? "SYNC" : "●") : "○"}
                 </span>
               </div>
 
               <div className="flex flex-col gap-1">
-                <div className="text-[9px] text-cyan-500">SESSION TOKENS</div>
-                <div className="text-[22px] leading-none oled-glow">
-                  {formatNumber(sessionTokens)}
-                </div>
+                <div className="text-[9px] text-cyan-500">SESIÓN (5H)</div>
+                <div className="text-[22px] leading-none oled-glow">{fiveHour}%</div>
               </div>
 
               <div className="flex flex-col gap-1">
                 <div className="flex items-center justify-between text-[9px] text-cyan-500">
-                  <span>RATE LIMIT USED</span>
-                  <span className="oled-glow">{percent}%</span>
+                  <span>7 DÍAS</span>
+                  <span className="oled-glow">{sevenDay}%</span>
                 </div>
                 <div className="h-3 w-full border border-cyan-700 p-[1.5px]">
                   <div
                     className="h-full bg-cyan-300 oled-glow"
-                    style={{ width: `${percent}%` }}
+                    style={{ width: `${sevenDay}%` }}
                   />
                 </div>
               </div>
 
               <div className="flex items-center justify-between text-[8px] text-cyan-500">
-                <span>REQ {reqPercent}%</span>
+                <span>{data?.mode === "mock" ? "DEMO" : "LIVE"}</span>
                 <span>RESET {countdown}</span>
               </div>
             </div>
@@ -126,23 +98,21 @@ export default function DeviceScreen({
   }
 
   if (skin === "lcd") {
-    // Mirrors firmware/lcd1602-esp32c3 exactly: row 0 is "TOK <tokens><status>",
+    // Mirrors firmware/lcd1602-esp32c3 exactly: row 0 is "5H XX% <status>",
     // row 1 is a 10-cell analog bar (5 fill levels per cell, like the real
-    // HD44780 custom-character bar) + a right-justified percent field.
+    // HD44780 custom-character bar) + the 7-day percent, right-justified.
     const statusChar = !data ? "?" : data.mode === "mock" ? "D" : "*";
-    let tok = String(sessionTokens);
-    if (tok.length > 10) tok = tok.slice(0, 10);
-    tok = tok.padEnd(10, " ");
-    const row0 = `TOK ${tok}${statusChar}`;
+    const pct5h = `${fiveHour}%`.padEnd(11, " ");
+    const row0 = `5H ${pct5h}${statusChar}`;
 
-    const subUnits = Math.round((50 * percent) / 100);
-    const levels = [" ", "▎", "▌", "▊", "▉", "█"];
+    const subUnits = Math.round((50 * sevenDay) / 100);
+    const levels = [" ", "▎", "▌", "▊", "▉", "█"];
     let bar = "";
     for (let i = 0; i < 10; i++) {
       const cellUnits = Math.max(0, Math.min(5, subUnits - i * 5));
       bar += levels[cellUnits];
     }
-    const pct = `${String(percent).padStart(3, " ")}%`;
+    const pct = `${String(sevenDay).padStart(3, " ")}%`;
     const row1 = `[${bar}]${pct}`;
 
     return (
@@ -185,7 +155,7 @@ export default function DeviceScreen({
   }
 
   const barColor =
-    percent < 60 ? "#34d399" : percent < 85 ? "#fbbf24" : "#f87171";
+    sevenDay < 60 ? "#34d399" : sevenDay < 85 ? "#fbbf24" : "#f87171";
 
   return (
     <div className="inline-flex flex-col items-center gap-3">
@@ -196,7 +166,7 @@ export default function DeviceScreen({
         >
           <div className="flex items-center justify-between">
             <span className="font-mono text-[11px] tracking-widest text-slate-400">
-              CLAUDE SESSION
+              CLAUDE.AI
             </span>
             <span
               className={`h-2 w-2 rounded-full ${
@@ -210,33 +180,31 @@ export default function DeviceScreen({
           </div>
 
           <div className="mt-2 font-mono text-[11px] text-slate-500">
-            {model}
+            {data?.mode === "mock" ? "modo demo" : "sesión en vivo"}
           </div>
 
           <div className="mt-8 text-center">
-            <div className="font-mono text-5xl font-semibold text-white">
-              {formatNumber(sessionTokens)}
-            </div>
+            <div className="font-mono text-5xl font-semibold text-white">{fiveHour}%</div>
             <div className="mt-1 font-mono text-[11px] tracking-wide text-slate-400">
-              tokens esta sesión
+              consumido, ventana de 5h
             </div>
           </div>
 
           <div className="mt-9">
             <div className="mb-1 flex justify-between font-mono text-[11px] text-slate-400">
-              <span>rate limit</span>
-              <span style={{ color: barColor }}>{percent}%</span>
+              <span>7 días</span>
+              <span style={{ color: barColor }}>{sevenDay}%</span>
             </div>
             <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
               <div
                 className="h-full rounded-full transition-all duration-500"
-                style={{ width: `${percent}%`, background: barColor }}
+                style={{ width: `${sevenDay}%`, background: barColor }}
               />
             </div>
           </div>
 
           <div className="mt-4 flex justify-between font-mono text-[10px] text-slate-500">
-            <span>reqs {reqPercent}%</span>
+            <span>{data?.mode === "mock" ? "demo" : "live"}</span>
             <span>reset {countdown}</span>
           </div>
         </div>

@@ -1,12 +1,35 @@
 # Firmware — Claude Session Monitor
 
 Three PlatformIO projects, same behavior: poll `/api/session` on a deployed
-web app, show session tokens + % of the Claude API rate-limit consumed.
+web app, show % of your claude.ai 5-hour session window + % of your 7-day
+window consumed.
 
-**Nothing is hardcoded.** No firmware file contains a WiFi password or a
-backend URL — see [First boot: the setup portal](#first-boot-the-setup-portal)
-below. Anyone can flash the same `.bin`/source and configure it for
-themselves, no recompiling required.
+**⚠ Reads an unofficial, undocumented claude.ai endpoint — not the public
+Anthropic API.** See the root [README § Not an official Anthropic API](../README.md#-not-an-official-anthropic-api).
+It can change or be blocked without notice, and the credential it needs
+(your claude.ai `sessionKey`) is equivalent to your login session — treat
+it like a password.
+
+**Nothing is hardcoded.** No firmware file contains a WiFi password, a
+backend URL, or a sessionKey — see
+[First boot: the setup portal](#first-boot-the-setup-portal) below. Anyone
+can flash the same `.bin`/source and configure it for themselves, no
+recompiling required.
+
+## claude.ai credentials
+
+Each device needs two values from *your own* logged-in claude.ai session,
+entered once during setup (see below) — never hardcoded or shared:
+
+1. Open [claude.ai](https://claude.ai) in a browser, signed in.
+2. Open DevTools (⌘⌥I / F12) → Application (Chrome) or Storage (Firefox) →
+   Cookies → `https://claude.ai`.
+3. Copy the **`sessionKey`** cookie value (starts with `sk-ant-sid...`).
+4. Copy the **`lastActiveOrg`** cookie value — that's your Org ID.
+
+`sessionKey` expires roughly every 30 days; when the device starts showing
+stale/failed reads, repeat this and re-run the setup portal
+(`pio run -t erase` below) to refresh it.
 
 | Variant | Board | Display | Extras | When to use |
 |---|---|---|---|---|
@@ -139,26 +162,34 @@ firmware.
    page should open automatically (captive portal); if it doesn't, open
    `http://192.168.4.1` in a browser.
 3. Tap **Configure WiFi**, pick your home/office network, enter its
-   password, and fill in **Backend URL** with the address of *your own*
-   deployment of this repo's web app — e.g. `https://your-project.vercel.app`
-   (see the root [README](../README.md#deploy) for the one-click deploy).
-   No trailing slash.
+   password, then fill in three more fields:
+   - **Backend URL** — the address of *your own* deployment of this repo's
+     web app, e.g. `https://your-project.vercel.app` (see the root
+     [README](../README.md#deploy) for the one-click deploy). No trailing
+     slash.
+   - **claude.ai sessionKey** and **claude.ai Org ID** — see
+     [claude.ai credentials](#claudeai-credentials) above for how to get
+     these from your browser.
 4. Save. The device reboots, joins that WiFi network, and starts polling
    `<Backend URL>/api/session` every 30 seconds.
 
-Both the WiFi credentials and the backend URL are stored in the ESP32's
-flash (`Preferences`/NVS) and survive power loss. To reconfigure later
-(new WiFi, new deployment URL), erase the saved settings and it will boot
-straight back into setup mode:
+The WiFi credentials, backend URL, sessionKey, and Org ID are all stored in
+the ESP32's flash (`Preferences`/NVS) and survive power loss. To
+reconfigure later (new WiFi, new deployment, or a refreshed sessionKey once
+the old one expires), erase the saved settings and it will boot straight
+back into setup mode:
 
 ```bash
 pio run -t erase   # wipes the whole flash, including saved WiFi/backend
 pio run -t upload
 ```
 
-## Cost note
+## Reliability note
 
-Every poll (`POLL_INTERVAL_MS`, default 30s) is one real, small
-(`max_tokens` ≈ 16) call to `client.messages.create` on the backend — real
-spend, not free telemetry. Raise the interval if you want the device
-running unattended for a long time.
+Every poll (`POLL_INTERVAL_MS`, default 30s) hits claude.ai's unofficial
+usage endpoint through the backend proxy. This isn't a documented API with
+uptime guarantees — if claude.ai changes its response shape or blocks the
+endpoint, the device will start showing "x" (failed poll) instead of
+crashing. Raise the interval if you'd rather poll less aggressively, and
+expect to occasionally need a firmware/backend update if the endpoint's
+shape changes.

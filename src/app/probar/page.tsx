@@ -1,20 +1,20 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import DeviceScreen, { type DeviceSkin } from "@/components/DeviceScreen";
-import type { SessionUsage } from "@/lib/types";
+import type { ClaudeAiUsage } from "@/lib/types";
 
-const API_KEY_STORAGE_KEY = "claude-monitor:api-key";
+const SESSION_KEY_STORAGE = "claude-monitor:session-key";
+const ORG_ID_STORAGE = "claude-monitor:org-id";
 
-// Ephemeral by design: sessionStorage clears when the tab closes, and the
-// key is only ever sent to our own /api/session route, never stored there.
-// Guarded for SSR (sessionStorage doesn't exist on the server) and for
-// private-mode browsers that throw on access.
-function readStoredApiKey(): string {
+// Ephemeral by design: sessionStorage clears when the tab closes, and both
+// values are only ever sent to our own /api/session route (which proxies
+// them to claude.ai for a single request), never stored there.
+function readStored(key: string): string {
   if (typeof window === "undefined") return "";
   try {
-    return sessionStorage.getItem(API_KEY_STORAGE_KEY) ?? "";
+    return sessionStorage.getItem(key) ?? "";
   } catch {
     return "";
   }
@@ -22,71 +22,64 @@ function readStoredApiKey(): string {
 
 export default function ProbarPage() {
   const [skin, setSkin] = useState<DeviceSkin>("lcd");
-  const [message, setMessage] = useState("");
-  const [apiKey, setApiKey] = useState(readStoredApiKey);
+  const [sessionKey, setSessionKey] = useState(() => readStored(SESSION_KEY_STORAGE));
+  const [orgId, setOrgId] = useState(() => readStored(ORG_ID_STORAGE));
   const [showKey, setShowKey] = useState(false);
-  const [data, setData] = useState<SessionUsage | null>(null);
-  const [sessionTokens, setSessionTokens] = useState(0);
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [data, setData] = useState<ClaudeAiUsage | null>(null);
   const [turn, setTurn] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [log, setLog] = useState<{ role: "user" | "claude"; text: string }[]>(
-    [],
-  );
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  function updateApiKey(value: string) {
-    setApiKey(value);
+  function updateStored(key: string, setter: (v: string) => void, value: string) {
+    setter(value);
     try {
-      if (value) sessionStorage.setItem(API_KEY_STORAGE_KEY, value);
-      else sessionStorage.removeItem(API_KEY_STORAGE_KEY);
+      if (value) sessionStorage.setItem(key, value);
+      else sessionStorage.removeItem(key);
     } catch {
       // ignore
     }
   }
 
-  async function send(forceMock = false) {
+  async function refresh(forceMock = false) {
     setLoading(true);
     setError(null);
-    const outgoing = message.trim() || "Responde solo con 'ok'.";
     try {
       const res = await fetch("/api/session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          message: outgoing,
           turn,
           mock: forceMock,
-          apiKey: apiKey || undefined,
+          sessionKey: sessionKey || undefined,
+          orgId: orgId || undefined,
         }),
       });
       const json = await res.json();
       if (!res.ok) {
-        setError(json.message ?? "Error llamando a la API de Claude");
+        setError(json.message ?? "Error consultando claude.ai");
         return;
       }
-      const usage: SessionUsage = json;
-      setData(usage);
-      setSessionTokens(
-        (prev) =>
-          prev +
-          usage.usage.inputTokens +
-          usage.usage.outputTokens +
-          usage.usage.cacheCreationInputTokens +
-          usage.usage.cacheReadInputTokens,
-      );
+      setData(json as ClaudeAiUsage);
       setTurn((t) => t + 1);
-      setLog((prev) => [
-        ...prev,
-        { role: "user", text: outgoing },
-        { role: "claude", text: usage.reply },
-      ]);
-      setMessage("");
     } catch {
       setError("No se pudo contactar /api/session");
     } finally {
       setLoading(false);
     }
   }
+
+  useEffect(() => {
+    if (timerRef.current) clearInterval(timerRef.current);
+    if (autoRefresh && sessionKey && orgId) {
+      timerRef.current = setInterval(() => refresh(false), 30000);
+    }
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoRefresh, sessionKey, orgId]);
 
   return (
     <div className="flex min-h-screen flex-col items-center gap-10 bg-neutral-950 px-6 py-14 text-neutral-100">
@@ -98,50 +91,79 @@ export default function ProbarPage() {
           ← Claude Session Monitor
         </Link>
         <h1 className="text-2xl font-semibold tracking-tight">
-          Pruébalo con tu propia API key
+          Mira el consumo de tu propia cuenta claude.ai
         </h1>
         <p className="mt-2 text-sm text-neutral-400">
-          Nada que instalar ni desplegar: pega tu Anthropic API key, mándale
-          un mensaje a Claude, y mira el % de tu rate limit consumido en
-          tiempo real, tal como se vería en el dispositivo físico.
+          Nada que instalar ni desplegar: pega dos valores de tu navegador y
+          ve el % de tus ventanas de 5 horas / 7 días en tiempo real, tal
+          como se vería en el dispositivo físico.
         </p>
       </header>
 
-      <div className="w-full max-w-md space-y-2">
-        <label className="block text-xs font-medium text-neutral-400">
-          Tu Anthropic API key (opcional — sin ella, corre en modo demo)
-        </label>
-        <div className="flex gap-2">
-          <input
-            type={showKey ? "text" : "password"}
-            value={apiKey}
-            onChange={(e) => updateApiKey(e.target.value)}
-            placeholder="sk-ant-..."
-            autoComplete="off"
-            className="flex-1 rounded-lg border border-neutral-800 bg-neutral-900 px-3 py-2 font-mono text-sm outline-none focus:border-cyan-500"
-          />
-          <button
-            type="button"
-            onClick={() => setShowKey((v) => !v)}
-            className="rounded-lg border border-neutral-800 px-3 text-xs text-neutral-400 hover:border-neutral-600"
-          >
-            {showKey ? "ocultar" : "ver"}
-          </button>
+      <div className="w-full max-w-md rounded-lg border border-amber-500/30 bg-amber-500/5 p-4 text-xs leading-relaxed text-amber-200">
+        <p className="font-semibold text-amber-300">⚠ Esto no es una API oficial de Anthropic.</p>
+        <p className="mt-1">
+          Usa un endpoint interno de claude.ai sin documentar (el mismo que su
+          web usa para mostrar tu límite). Puede cambiar o dejar de funcionar
+          sin aviso. Tu <code>sessionKey</code> equivale a estar logueado
+          como tú — no la compartas con nadie más que este formulario, y
+          asume que se puede romper en cualquier momento.
+        </p>
+      </div>
+
+      <div className="w-full max-w-md space-y-4 rounded-lg border border-neutral-800 bg-neutral-900/60 p-4">
+        <div>
+          <p className="text-xs font-medium text-neutral-300">Cómo conseguir estos dos valores</p>
+          <ol className="mt-2 list-decimal space-y-1 pl-4 text-[11px] leading-relaxed text-neutral-500">
+            <li>
+              Abre <a href="https://claude.ai" target="_blank" rel="noreferrer" className="underline hover:text-neutral-300">claude.ai</a> en este navegador, con tu sesión iniciada.
+            </li>
+            <li>Abre DevTools (⌘⌥I en Mac, F12 en Windows) → pestaña Application (Chrome) o Storage (Firefox) → Cookies → https://claude.ai.</li>
+            <li>Copia el valor de la cookie <code>sessionKey</code> (empieza con <code>sk-ant-sid...</code>) al primer campo.</li>
+            <li>Copia el valor de la cookie <code>lastActiveOrg</code> al segundo campo (Org ID).</li>
+          </ol>
         </div>
+
+        <div className="space-y-1">
+          <label className="block text-xs font-medium text-neutral-400">
+            sessionKey
+          </label>
+          <div className="flex gap-2">
+            <input
+              type={showKey ? "text" : "password"}
+              value={sessionKey}
+              onChange={(e) => updateStored(SESSION_KEY_STORAGE, setSessionKey, e.target.value)}
+              placeholder="sk-ant-sid..."
+              autoComplete="off"
+              className="flex-1 rounded-lg border border-neutral-800 bg-neutral-900 px-3 py-2 font-mono text-sm outline-none focus:border-cyan-500"
+            />
+            <button
+              type="button"
+              onClick={() => setShowKey((v) => !v)}
+              className="rounded-lg border border-neutral-800 px-3 text-xs text-neutral-400 hover:border-neutral-600"
+            >
+              {showKey ? "ocultar" : "ver"}
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <label className="block text-xs font-medium text-neutral-400">Org ID</label>
+          <input
+            type="text"
+            value={orgId}
+            onChange={(e) => updateStored(ORG_ID_STORAGE, setOrgId, e.target.value)}
+            placeholder="00000000-0000-0000-0000-000000000000"
+            autoComplete="off"
+            className="w-full rounded-lg border border-neutral-800 bg-neutral-900 px-3 py-2 font-mono text-sm outline-none focus:border-cyan-500"
+          />
+        </div>
+
         <p className="text-[11px] text-neutral-600">
-          Se usa solo en tu navegador para esta prueba (guardada en
-          sessionStorage, se borra al cerrar la pestaña) y viaja únicamente a
-          nuestro propio endpoint — nunca se guarda en el servidor. Consigue
-          una en{" "}
-          <a
-            href="https://platform.claude.com/settings/keys"
-            target="_blank"
-            rel="noreferrer"
-            className="underline hover:text-neutral-400"
-          >
-            platform.claude.com/settings/keys
-          </a>
-          .
+          Ambos valores solo viven en sessionStorage de este navegador (se
+          borran al cerrar la pestaña) y viajan únicamente a nuestro propio
+          endpoint para reenviarse a claude.ai — nunca se guardan en el
+          servidor.
         </p>
       </div>
 
@@ -167,78 +189,49 @@ export default function ProbarPage() {
         ))}
       </div>
 
-      <DeviceScreen
-        skin={skin}
-        data={data}
-        sessionTokens={sessionTokens}
-        connected={data !== null}
-        loading={loading}
-      />
+      <DeviceScreen skin={skin} data={data} connected={data !== null} loading={loading} />
 
       {data?.mode === "mock" && (
         <p className="max-w-md text-center text-xs text-amber-400">
           {data.note ??
-            "Modo demo: los números son simulados. Pega tu API key arriba para conectar con la API real de Claude."}
+            "Modo demo: los números son simulados. Pega tu sessionKey y Org ID arriba para conectar con tu consumo real."}
         </p>
       )}
-      {error && (
-        <p className="max-w-md text-center text-xs text-red-400">{error}</p>
-      )}
+      {error && <p className="max-w-md text-center text-xs text-red-400">{error}</p>}
 
-      <div className="w-full max-w-md space-y-3">
-        <textarea
-          value={message}
-          onChange={(e) => setMessage(e.target.value)}
-          placeholder="Escribe un mensaje para Claude (o deja vacío para un ping corto)…"
-          rows={3}
-          className="w-full resize-none rounded-lg border border-neutral-800 bg-neutral-900 p-3 text-sm outline-none focus:border-cyan-500"
-        />
+      <div className="flex w-full max-w-md flex-col items-center gap-3">
         <div className="flex gap-2">
           <button
-            onClick={() => send(false)}
+            onClick={() => refresh(false)}
             disabled={loading}
-            className="flex-1 rounded-lg bg-cyan-400 py-2 text-sm font-medium text-black transition hover:bg-cyan-300 disabled:opacity-50"
+            className="rounded-lg bg-cyan-400 px-6 py-2 text-sm font-medium text-black transition hover:bg-cyan-300 disabled:opacity-50"
           >
-            {loading ? "Enviando…" : "Enviar a Claude"}
+            {loading ? "Consultando…" : "Ver mi consumo"}
           </button>
           <button
-            onClick={() => send(true)}
+            onClick={() => refresh(true)}
             disabled={loading}
             className="rounded-lg border border-neutral-700 px-4 py-2 text-sm text-neutral-300 transition hover:border-neutral-500 disabled:opacity-50"
-            title="Genera datos simulados sin llamar a la API"
+            title="Genera datos simulados sin llamar a claude.ai"
           >
             Simular
           </button>
         </div>
+        <label className="flex items-center gap-2 text-xs text-neutral-500">
+          <input
+            type="checkbox"
+            checked={autoRefresh}
+            onChange={(e) => setAutoRefresh(e.target.checked)}
+            className="accent-cyan-400"
+          />
+          Auto-actualizar cada 30s
+        </label>
       </div>
 
-      {log.length > 0 && (
-        <div className="w-full max-w-md space-y-2 rounded-lg border border-neutral-800 bg-neutral-900/60 p-3 text-sm">
-          {log
-            .slice()
-            .reverse()
-            .slice(0, 6)
-            .map((entry, i) => (
-              <div
-                key={i}
-                className={
-                  entry.role === "user" ? "text-neutral-300" : "text-cyan-300"
-                }
-              >
-                <span className="text-neutral-500">
-                  {entry.role === "user" ? "tú » " : "claude » "}
-                </span>
-                {entry.text}
-              </div>
-            ))}
-        </div>
-      )}
-
       <footer className="max-w-md text-center text-xs text-neutral-600">
-        Cada envío hace una llamada real a{" "}
-        <code>client.messages.create</code> y lee los headers{" "}
-        <code>anthropic-ratelimit-*</code> de la respuesta. El dispositivo
-        físico (firmware en <code>/firmware</code>) sondea{" "}
+        Cada consulta llama a <code>GET claude.ai/api/organizations/&#123;orgId&#125;/usage</code>{" "}
+        (endpoint interno, no documentado) a través de nuestro propio proxy.
+        El dispositivo físico (firmware en <code>/firmware</code>) sondea{" "}
         <code>/api/session</code> por WiFi y dibuja lo mismo en una pantalla
         LCD, OLED o TFT real.
       </footer>

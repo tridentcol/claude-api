@@ -1,8 +1,9 @@
 import "server-only";
 
-// Best-effort in-memory rate limit — protects the *server's own* shared
-// ANTHROPIC_API_KEY from being drained by anonymous landing-page traffic.
-// Does NOT apply when a visitor supplies their own key (that's their spend).
+// Best-effort in-memory rate limit — a good-citizen throttle on our own
+// proxy route to claude.ai's unofficial usage endpoint, so this demo can't
+// be used to hammer it from many anonymous visitors at once and get our
+// server's IP flagged.
 //
 // This is intentionally simple, not bulletproof: it lives in one function
 // instance's memory, so it resets on cold start and isn't shared across

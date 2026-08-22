@@ -3,13 +3,19 @@
 // Nothing is hardcoded: on first boot (or after a config reset) the device
 // opens its own WiFi access point with a captive setup portal. Whoever is
 // setting it up connects with a phone, picks their WiFi network, and enters
-// the URL of *their own* deployment of this repo's web app (see the root
-// README's "Deploy to Vercel" section). Both are then stored on-device and
-// reused on every future boot — no recompiling/reflashing per person.
+// the URL of *their own* deployment of this repo's web app plus their own
+// claude.ai sessionKey + Org ID (see the root README's "Deploy to Vercel"
+// section and firmware/README.md § claude.ai credentials). All three are
+// then stored on-device and reused on every future boot — no
+// recompiling/reflashing per person.
 //
-// Draws the same layout as the web demo's OLED skin: session token count,
-// % of the Claude API rate-limit window consumed, and a reset countdown.
-// See firmware/README.md for wiring.
+// IMPORTANT: this reads claude.ai's own internal, undocumented usage
+// endpoint (not the official Anthropic API) via the backend proxy. It can
+// change or be blocked without notice — see firmware/README.md.
+//
+// Draws the same layout as the web demo's OLED skin: % of the rolling
+// 5-hour claude.ai session window, % of the 7-day window, and a reset
+// countdown. See firmware/README.md for wiring.
 
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -35,22 +41,22 @@ static const int SCREEN_HEIGHT = 64;
 static const uint8_t OLED_I2C_ADDRESS = 0x3C;
 static const char *SETUP_AP_NAME = "ClaudeMonitor-Setup";
 
-// How often the device calls Claude to refresh the numbers. Each poll is
-// one real, small (max_tokens ~16) API request — keep this conservative,
-// it is real spend, not free telemetry.
+// How often the device polls claude.ai's (unofficial) usage endpoint
+// through the backend proxy. Keep this conservative — it's not our
+// endpoint, and hammering it risks getting the IP flagged.
 static const unsigned long POLL_INTERVAL_MS = 30000;
 
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
 Preferences prefs;
 
 char backendUrl[128] = "";
-unsigned long sessionTokens = 0;
-int ratePercent = 0;
-int reqPercent = 0;
-long resetEpoch = 0; // 0 = unknown
+char sessionKey[220] = "";
+char orgId[48] = "";
+int fiveHourPercent = 0;
+int sevenDayPercent = 0;
+long resetEpoch = 0;
 bool lastPollOk = false;
 bool inMockMode = false;
-String modelLabel = "----";
 unsigned int turn = 0;
 
 void drawStatus(const char *line1, const char *line2 = "") {
@@ -80,7 +86,7 @@ long utcTimegm(struct tm *tmVal) {
 }
 
 // Parses "2026-08-22T18:20:03Z"-style RFC 3339 UTC timestamps, which is
-// the format Anthropic sends in anthropic-ratelimit-*-reset headers.
+// the format claude.ai sends in resetsAt fields.
 long parseIso8601Utc(const char *s) {
   struct tm tmVal = {};
   int y, mo, d, h, mi, se;
@@ -96,24 +102,24 @@ long parseIso8601Utc(const char *s) {
   return utcTimegm(&tmVal);
 }
 
-String shortModel(const String &model) {
-  if (model.indexOf("opus") >= 0) return "OPUS 5";
-  if (model.indexOf("sonnet") >= 0) return "SONNET 5";
-  if (model.indexOf("haiku") >= 0) return "HAIKU 4.5";
-  if (model.indexOf("fable") >= 0) return "FABLE 5";
-  return model;
-}
-
-// Runs the WiFi + backend-URL captive portal. Shown automatically the
+// Runs the WiFi + credentials captive portal. Shown automatically the
 // first time (no saved WiFi credentials yet), or any time the saved WiFi
-// fails to connect. Returns once WiFi is up and `backendUrl` is populated.
+// fails to connect. Returns once WiFi is up and all three fields are set.
 void runSetupPortal() {
   drawStatus("SETUP MODE", SETUP_AP_NAME);
 
   WiFiManagerParameter backendParam("backend", "Backend URL (Vercel)",
                                      backendUrl, sizeof(backendUrl) - 1);
+  WiFiManagerParameter sessionKeyParam(
+      "sessionkey", "claude.ai sessionKey", sessionKey,
+      sizeof(sessionKey) - 1);
+  WiFiManagerParameter orgIdParam("orgid", "claude.ai Org ID", orgId,
+                                   sizeof(orgId) - 1);
+
   WiFiManager wm;
   wm.addParameter(&backendParam);
+  wm.addParameter(&sessionKeyParam);
+  wm.addParameter(&orgIdParam);
   wm.setConfigPortalTimeout(300); // give up after 5 min and retry later
 
   bool connected = wm.autoConnect(SETUP_AP_NAME);
@@ -124,7 +130,11 @@ void runSetupPortal() {
   }
 
   strncpy(backendUrl, backendParam.getValue(), sizeof(backendUrl) - 1);
+  strncpy(sessionKey, sessionKeyParam.getValue(), sizeof(sessionKey) - 1);
+  strncpy(orgId, orgIdParam.getValue(), sizeof(orgId) - 1);
   prefs.putString("backend", backendUrl);
+  prefs.putString("sessionKey", sessionKey);
+  prefs.putString("orgId", orgId);
 
   drawStatus("WiFi OK", WiFi.localIP().toString().c_str());
   configTime(0, 0, "pool.ntp.org", "time.nist.gov");
@@ -140,7 +150,8 @@ void pollSession() {
   http.setTimeout(15000);
 
   JsonDocument reqDoc;
-  reqDoc["message"] = "ok";
+  reqDoc["sessionKey"] = sessionKey;
+  reqDoc["orgId"] = orgId;
   reqDoc["turn"] = turn;
   String body;
   serializeJson(reqDoc, body);
@@ -163,18 +174,11 @@ void pollSession() {
   turn++;
   lastPollOk = true;
   inMockMode = String(doc["mode"] | "live") == "mock";
-  modelLabel = shortModel(String((const char *)(doc["model"] | "")));
 
-  unsigned long inTok = doc["usage"]["inputTokens"] | 0;
-  unsigned long outTok = doc["usage"]["outputTokens"] | 0;
-  unsigned long cacheCreate = doc["usage"]["cacheCreationInputTokens"] | 0;
-  unsigned long cacheRead = doc["usage"]["cacheReadInputTokens"] | 0;
-  sessionTokens += inTok + outTok + cacheCreate + cacheRead;
+  fiveHourPercent = doc["fiveHour"]["utilization"] | 0;
+  sevenDayPercent = doc["sevenDay"]["utilization"] | 0;
 
-  ratePercent = doc["rateLimits"]["tokens"]["percentUsed"] | 0;
-  reqPercent = doc["rateLimits"]["requests"]["percentUsed"] | 0;
-
-  const char *resetStr = doc["rateLimits"]["tokens"]["reset"] | nullptr;
+  const char *resetStr = doc["fiveHour"]["resetsAt"] | nullptr;
   resetEpoch = resetStr ? parseIso8601Utc(resetStr) : 0;
 }
 
@@ -185,33 +189,31 @@ void drawSession() {
   // Header
   display.setTextSize(1);
   display.setCursor(0, 0);
-  display.print("CLAUDE ");
-  display.print(modelLabel);
+  display.print("CLAUDE.AI");
   display.fillCircle(124, 3, 2, lastPollOk ? SSD1306_WHITE : SSD1306_BLACK);
   if (!lastPollOk) display.drawCircle(124, 3, 2, SSD1306_WHITE);
 
-  // Session token count
+  // 5-hour session window — the big number
   display.setCursor(0, 12);
-  display.print("SESSION TOKENS");
+  display.print("SESION (5H)");
   display.setTextSize(2);
   display.setCursor(0, 22);
-  display.print(sessionTokens);
+  display.print(fiveHourPercent);
+  display.print("%");
 
-  // Rate limit bar
+  // 7-day window bar
   display.setTextSize(1);
   display.setCursor(0, 40);
-  display.print("RATE LIMIT ");
-  display.print(ratePercent);
+  display.print("7 DIAS ");
+  display.print(sevenDayPercent);
   display.print("%");
   display.drawRect(0, 48, 128, 8, SSD1306_WHITE);
-  int fillW = (int)((SCREEN_WIDTH - 4) * (ratePercent / 100.0));
+  int fillW = (int)((SCREEN_WIDTH - 4) * (sevenDayPercent / 100.0));
   display.fillRect(2, 50, fillW, 4, SSD1306_WHITE);
 
-  // Footer: requests % and reset countdown
+  // Footer: mode and reset countdown
   display.setCursor(0, 58);
-  display.print("REQ ");
-  display.print(reqPercent);
-  display.print("%");
+  display.print(inMockMode ? "DEMO" : "LIVE");
 
   display.setCursor(70, 58);
   if (resetEpoch > 0) {
@@ -222,11 +224,6 @@ void drawSession() {
     display.print(buf);
   } else {
     display.print("--:--");
-  }
-
-  if (inMockMode) {
-    display.setCursor(88, 12);
-    display.print("DEMO");
   }
 
   display.display();
@@ -243,10 +240,15 @@ void setup() {
   display.setRotation(0);
 
   prefs.begin("claude-mon", false);
-  String saved = prefs.getString("backend", "");
-  saved.toCharArray(backendUrl, sizeof(backendUrl));
+  String savedBackend = prefs.getString("backend", "");
+  savedBackend.toCharArray(backendUrl, sizeof(backendUrl));
+  String savedKey = prefs.getString("sessionKey", "");
+  savedKey.toCharArray(sessionKey, sizeof(sessionKey));
+  String savedOrg = prefs.getString("orgId", "");
+  savedOrg.toCharArray(orgId, sizeof(orgId));
 
-  while (WiFi.status() != WL_CONNECTED || strlen(backendUrl) == 0) {
+  while (WiFi.status() != WL_CONNECTED || strlen(backendUrl) == 0 ||
+         strlen(sessionKey) == 0 || strlen(orgId) == 0) {
     runSetupPortal();
   }
 
