@@ -1,0 +1,256 @@
+import Link from "next/link";
+import HeroPreview from "@/components/HeroPreview";
+
+const STEPS = [
+  {
+    n: "01",
+    title: "Despliega tu backend",
+    body: "Un clic en Vercel, pegas tu propia Anthropic API key como variable de entorno. Nunca toca el dispositivo ni este repo.",
+  },
+  {
+    n: "02",
+    title: "Flashea el firmware",
+    body: "Mismo binario para todos — nada de WiFi ni URLs hardcodeadas. Elige la variante: LCD 16×2, OLED o TFT.",
+  },
+  {
+    n: "03",
+    title: "Configura desde el celular",
+    body: "Al encender, el dispositivo abre su propio portal WiFi. Eliges tu red y pegas la URL de tu backend. Listo, para siempre.",
+  },
+];
+
+const SCREENS = [
+  {
+    name: "LCD 16×2",
+    tag: "el MVP",
+    specs: "HD44780 · I²C · monocromo",
+    cost: "~$3",
+    note: "Barra de progreso analógica de 50 pasos con caracteres personalizados — no es solo texto plano.",
+  },
+  {
+    name: "OLED 128×64",
+    tag: "el clásico",
+    specs: "SSD1306 · I²C · 0.96\"",
+    cost: "~$4",
+    note: "El más pequeño y nítido. Perfecto si quieres el dispositivo más discreto posible.",
+  },
+  {
+    name: "TFT color 240×240",
+    tag: "el premium",
+    specs: "ST7789 · SPI · IPS · 1.3\"",
+    cost: "~$6",
+    note: "A color, con buzzer y 2 botones (refresh / cambiar vista). Para cuando quieres que se note.",
+  },
+];
+
+const FEATURES = [
+  ["Cero credenciales hardcodeadas", "Ni WiFi ni API key viven en el firmware o el repo. Cada quien configura las suyas."],
+  ["% real, no estimado", "Lee los headers anthropic-ratelimit-* de la propia API — el mismo dato que usa la consola de Anthropic."],
+  ["Alerta con buzzer", "Beep cuando tu sesión cruza el 80% del rate limit, para que no te enteres a la mala."],
+  ["Reproducible por cualquiera", "Portal de configuración WiFi de fábrica. Flashea una vez, cualquiera lo hace suyo."],
+];
+
+export default function Home() {
+  return (
+    <div className="relative flex min-h-screen flex-col overflow-x-clip bg-[#07090c] text-neutral-100">
+      <div
+        className="pointer-events-none fixed inset-0 z-0 opacity-[0.35]"
+        style={{
+          background:
+            "radial-gradient(60rem 30rem at 15% -10%, rgba(34,211,238,0.14), transparent), radial-gradient(50rem 25rem at 110% 10%, rgba(163,209,90,0.10), transparent)",
+        }}
+      />
+
+      <nav className="relative z-10 flex items-center justify-between px-6 py-5 sm:px-10">
+        <span
+          className="text-lg tracking-wider text-cyan-300"
+          style={{ fontFamily: "var(--font-pixel)", fontSize: "11px" }}
+        >
+          CLAUDE_MONITOR
+        </span>
+        <Link
+          href="/probar"
+          className="rounded-full border border-cyan-500/40 px-4 py-1.5 text-sm text-cyan-300 transition hover:bg-cyan-500/10"
+        >
+          Pruébalo →
+        </Link>
+      </nav>
+
+      {/* Hero */}
+      <section className="relative z-10 mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 items-center gap-14 px-6 py-16 sm:px-10 lg:grid-cols-[1.1fr_1fr] lg:py-24">
+        <div>
+          <span className="inline-block rounded-full border border-neutral-800 px-3 py-1 font-mono text-[11px] tracking-wide text-neutral-400">
+            {"// hardware casero · ESP32 + WiFi"}
+          </span>
+          <h1
+            className="mt-6 text-6xl leading-[0.95] text-neutral-50 sm:text-7xl"
+            style={{ fontFamily: "var(--font-terminal)" }}
+          >
+            El consumo de tu sesión, clavado en la pared.
+          </h1>
+          <p className="mt-6 max-w-md text-base leading-relaxed text-neutral-400">
+            Un dispositivo diminuto con WiFi que se conecta a la API de
+            Claude y muestra, en vivo, cuántos tokens llevas y qué tan cerca
+            estás de tu rate limit — desde un LCD de tienda de barrio hasta
+            un TFT a color. Sin nada hardcodeado: cada persona lo configura
+            para sí misma en un minuto.
+          </p>
+          <div className="mt-8 flex flex-wrap items-center gap-4">
+            <Link
+              href="/probar"
+              className="rounded-lg bg-cyan-400 px-6 py-3 text-sm font-semibold text-black transition hover:bg-cyan-300"
+            >
+              Pruébalo ahora con tu API key
+            </Link>
+            <a
+              href="#como-funciona"
+              className="text-sm text-neutral-400 underline decoration-neutral-700 underline-offset-4 hover:text-neutral-200"
+            >
+              Ver cómo funciona ↓
+            </a>
+          </div>
+        </div>
+
+        <div className="flex justify-center lg:justify-end">
+          <HeroPreview />
+        </div>
+      </section>
+
+      {/* How it works */}
+      <section id="como-funciona" className="relative z-10 border-t border-neutral-900 px-6 py-20 sm:px-10">
+        <div className="mx-auto max-w-6xl">
+          <h2
+            className="text-4xl text-neutral-50"
+            style={{ fontFamily: "var(--font-terminal)" }}
+          >
+            Cómo funciona
+          </h2>
+          <div className="mt-10 grid grid-cols-1 gap-8 sm:grid-cols-3">
+            {STEPS.map((s) => (
+              <div key={s.n}>
+                <div
+                  className="text-3xl text-cyan-500/60"
+                  style={{ fontFamily: "var(--font-terminal)" }}
+                >
+                  {s.n}
+                </div>
+                <h3 className="mt-2 text-lg font-semibold text-neutral-100">
+                  {s.title}
+                </h3>
+                <p className="mt-2 text-sm leading-relaxed text-neutral-400">
+                  {s.body}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Screens */}
+      <section className="relative z-10 border-t border-neutral-900 px-6 py-20 sm:px-10">
+        <div className="mx-auto max-w-6xl">
+          <h2
+            className="text-4xl text-neutral-50"
+            style={{ fontFamily: "var(--font-terminal)" }}
+          >
+            Elige tu pantalla
+          </h2>
+          <p className="mt-3 max-w-lg text-sm text-neutral-400">
+            Mismo firmware base, mismo backend. Compras lo que consigas en la
+            tienda que esté abierta.
+          </p>
+          <div className="mt-10 grid grid-cols-1 gap-5 sm:grid-cols-3">
+            {SCREENS.map((s) => (
+              <div
+                key={s.name}
+                className="rounded-2xl border border-neutral-800 bg-neutral-950/60 p-6"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-[11px] uppercase tracking-widest text-cyan-400">
+                    {s.tag}
+                  </span>
+                  <span className="font-mono text-xs text-neutral-500">
+                    {s.cost}
+                  </span>
+                </div>
+                <h3 className="mt-3 text-xl font-semibold text-neutral-100">
+                  {s.name}
+                </h3>
+                <p className="mt-1 font-mono text-[11px] text-neutral-500">
+                  {s.specs}
+                </p>
+                <p className="mt-4 text-sm leading-relaxed text-neutral-400">
+                  {s.note}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Features */}
+      <section id="firmware" className="relative z-10 border-t border-neutral-900 px-6 py-20 sm:px-10">
+        <div className="mx-auto max-w-6xl">
+          <h2
+            className="text-4xl text-neutral-50"
+            style={{ fontFamily: "var(--font-terminal)" }}
+          >
+            Pensado para que otros lo repitan
+          </h2>
+          <div className="mt-10 grid grid-cols-1 gap-6 sm:grid-cols-2">
+            {FEATURES.map(([title, body]) => (
+              <div key={title} className="flex gap-4">
+                <span className="mt-1 text-cyan-400">▸</span>
+                <div>
+                  <h3 className="font-semibold text-neutral-100">{title}</h3>
+                  <p className="mt-1 text-sm leading-relaxed text-neutral-400">
+                    {body}
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Final CTA */}
+      <section className="relative z-10 border-t border-neutral-900 px-6 py-20 sm:px-10">
+        <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-6 rounded-2xl border border-cyan-500/20 bg-cyan-500/5 p-10 sm:flex-row sm:items-center">
+          <div>
+            <h2
+              className="text-3xl text-neutral-50"
+              style={{ fontFamily: "var(--font-terminal)" }}
+            >
+              ¿Tienes tu propia API key?
+            </h2>
+            <p className="mt-2 text-sm text-neutral-400">
+              Pruébalo ahora mismo, sin desplegar nada — un minuto y ya ves
+              tu propio consumo en vivo.
+            </p>
+          </div>
+          <Link
+            href="/probar"
+            className="shrink-0 rounded-lg bg-cyan-400 px-6 py-3 text-sm font-semibold text-black transition hover:bg-cyan-300"
+          >
+            Pruébalo ahora →
+          </Link>
+        </div>
+      </section>
+
+      <footer className="relative z-10 border-t border-neutral-900 px-6 py-10 text-center text-xs text-neutral-600 sm:px-10">
+        <p>
+          Código abierto en{" "}
+          <a
+            href="https://github.com/tridentcol/claude-api"
+            target="_blank"
+            rel="noreferrer"
+            className="underline hover:text-neutral-400"
+          >
+            github.com/tridentcol/claude-api
+          </a>{" "}
+          · firmware, wiring y bill of materials incluidos.
+        </p>
+      </footer>
+    </div>
+  );
+}

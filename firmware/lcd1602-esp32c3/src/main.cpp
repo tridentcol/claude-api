@@ -1,0 +1,298 @@
+// Claude Session Monitor — 16x2 LCD variant
+// ESP32-C3 Super Mini + generic HD44780 "1602" LCD over an I2C (PCF8574)
+// backpack + active buzzer module.
+//
+// Nothing is hardcoded: on first boot (or after a config reset) the device
+// opens its own WiFi access point with a captive setup portal. Whoever is
+// setting it up connects with a phone, picks their WiFi network, and enters
+// the URL of *their own* deployment of this repo's web app (see the root
+// README's "Deploy to Vercel" section). Both are then stored on-device and
+// reused on every future boot — no recompiling/reflashing per person.
+//
+// Row 0: "TOK <session tokens>" + a 1-char status indicator (* live,
+//        D demo/mock backend, x last poll failed).
+// Row 1: a 10-cell *analog* bar (5 fill levels per cell via custom
+//        characters — 50 steps of resolution, not just 10 on/off blocks)
+//        + percent of the Claude API rate-limit window consumed this
+//        session, e.g. "[▉▉▉▍      ] 62%".
+// Beeps the buzzer once when that percent first crosses 80%. Plays a short
+// sweep animation once, right after WiFi connects, purely for flair.
+//
+// See firmware/README.md for wiring.
+
+#include <ArduinoJson.h>
+#include <HTTPClient.h>
+#include <LiquidCrystal_I2C.h>
+#include <Preferences.h>
+#include <WiFi.h>
+#include <WiFiManager.h>
+#include <Wire.h>
+#include <time.h>
+
+#ifndef LCD_SDA
+#define LCD_SDA 8
+#endif
+#ifndef LCD_SCL
+#define LCD_SCL 9
+#endif
+#ifndef BUZZER_PIN
+#define BUZZER_PIN 10
+#endif
+
+static const unsigned long POLL_INTERVAL_MS = 30000;
+static const int ALERT_THRESHOLD_PERCENT = 80;
+static const char *SETUP_AP_NAME = "ClaudeMonitor-Setup";
+
+LiquidCrystal_I2C *lcd = nullptr;
+Preferences prefs;
+
+char backendUrl[128] = "";
+unsigned long sessionTokens = 0;
+int ratePercent = 0;
+bool lastPollOk = false;
+bool inMockMode = false;
+bool alerted = false;
+unsigned int turn = 0;
+
+void beep(unsigned int durationMs) {
+  digitalWrite(BUZZER_PIN, HIGH);
+  delay(durationMs);
+  digitalWrite(BUZZER_PIN, LOW);
+}
+
+// Most "1602 I2C" backpacks ack at 0x27 (PCF8574) or 0x3F (PCF8574A).
+// Scanning avoids a silent blank screen when a unit ships at the other one.
+uint8_t detectLcdAddress() {
+  const uint8_t candidates[] = {0x27, 0x3F, 0x20, 0x38};
+  for (uint8_t addr : candidates) {
+    Wire.beginTransmission(addr);
+    if (Wire.endTransmission() == 0) return addr;
+  }
+  return 0x27;
+}
+
+// Days-from-civil-date epoch conversion (Howard Hinnant's algorithm, UTC
+// only). The Arduino-ESP32 toolchain's libc doesn't provide `timegm`.
+long utcTimegm(struct tm *tmVal) {
+  int y = tmVal->tm_year + 1900;
+  int m = tmVal->tm_mon + 1;
+  int d = tmVal->tm_mday;
+  y -= m <= 2;
+  long era = (y >= 0 ? y : y - 399) / 400;
+  unsigned yoe = (unsigned)(y - era * 400);
+  unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  long days = era * 146097 + (long)doe - 719468;
+  return days * 86400L + tmVal->tm_hour * 3600L + tmVal->tm_min * 60L +
+         tmVal->tm_sec;
+}
+
+long parseIso8601Utc(const char *s) {
+  struct tm tmVal = {};
+  int y, mo, d, h, mi, se;
+  if (sscanf(s, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &se) != 6) {
+    return 0;
+  }
+  tmVal.tm_year = y - 1900;
+  tmVal.tm_mon = mo - 1;
+  tmVal.tm_mday = d;
+  tmVal.tm_hour = h;
+  tmVal.tm_min = mi;
+  tmVal.tm_sec = se;
+  return utcTimegm(&tmVal);
+}
+
+// Writes a 10-cell analog bar at the LCD's current cursor position. `units`
+// is 0..50 (5 sub-levels per cell, custom chars 0-4 created in setup()).
+void writeBar(int units) {
+  if (units < 0) units = 0;
+  if (units > 50) units = 50;
+  for (int i = 0; i < 10; i++) {
+    int cellUnits = units - i * 5;
+    if (cellUnits <= 0) {
+      lcd->write((uint8_t)' ');
+    } else if (cellUnits >= 5) {
+      lcd->write((uint8_t)0);
+    } else {
+      lcd->write((uint8_t)cellUnits);
+    }
+  }
+}
+
+void showLines(const String &line1, const String &line2) {
+  lcd->clear();
+  lcd->setCursor(0, 0);
+  lcd->print(line1);
+  lcd->setCursor(0, 1);
+  lcd->print(line2);
+}
+
+void runSetupPortal() {
+  showLines("SETUP MODE", SETUP_AP_NAME);
+
+  WiFiManagerParameter backendParam("backend", "Backend URL (Vercel)",
+                                     backendUrl, sizeof(backendUrl) - 1);
+  WiFiManager wm;
+  wm.addParameter(&backendParam);
+  wm.setConfigPortalTimeout(300);
+
+  bool connected = wm.autoConnect(SETUP_AP_NAME);
+  if (!connected) {
+    showLines("Setup timed out", "retrying...");
+    delay(2000);
+    return;
+  }
+
+  strncpy(backendUrl, backendParam.getValue(), sizeof(backendUrl) - 1);
+  prefs.putString("backend", backendUrl);
+
+  showLines("WiFi OK", WiFi.localIP().toString());
+  configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+  delay(800);
+}
+
+void pollSession() {
+  if (WiFi.status() != WL_CONNECTED || strlen(backendUrl) == 0) return;
+
+  HTTPClient http;
+  http.begin(String(backendUrl) + "/api/session");
+  http.addHeader("Content-Type", "application/json");
+  http.setTimeout(15000);
+
+  JsonDocument reqDoc;
+  reqDoc["message"] = "ok";
+  reqDoc["turn"] = turn;
+  String body;
+  serializeJson(reqDoc, body);
+
+  int status = http.POST(body);
+  if (status != 200) {
+    lastPollOk = false;
+    http.end();
+    return;
+  }
+
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, http.getStream());
+  http.end();
+  if (err) {
+    lastPollOk = false;
+    return;
+  }
+
+  turn++;
+  lastPollOk = true;
+  inMockMode = String(doc["mode"] | "live") == "mock";
+
+  unsigned long inTok = doc["usage"]["inputTokens"] | 0;
+  unsigned long outTok = doc["usage"]["outputTokens"] | 0;
+  unsigned long cacheCreate = doc["usage"]["cacheCreationInputTokens"] | 0;
+  unsigned long cacheRead = doc["usage"]["cacheReadInputTokens"] | 0;
+  sessionTokens += inTok + outTok + cacheCreate + cacheRead;
+
+  ratePercent = doc["rateLimits"]["tokens"]["percentUsed"] | 0;
+
+  if (ratePercent >= ALERT_THRESHOLD_PERCENT) {
+    if (!alerted) {
+      beep(300);
+      alerted = true;
+    }
+  } else {
+    alerted = false;
+  }
+}
+
+void drawSession() {
+  char statusChar = lastPollOk ? (inMockMode ? 'D' : '*') : 'x';
+
+  String tokStr = String(sessionTokens);
+  if (tokStr.length() > 11) tokStr = tokStr.substring(0, 11);
+  while (tokStr.length() < 11) tokStr += ' ';
+  String row0 = "TOK " + tokStr + statusChar;
+
+  int subUnits = (int)(50.0 * ratePercent / 100.0 + 0.5);
+  char pct[6];
+  snprintf(pct, sizeof(pct), "%3d%%", ratePercent);
+
+  lcd->clear();
+  lcd->setCursor(0, 0);
+  lcd->print(row0);
+
+  // Bar written byte-by-byte (not via String) so the embedded 0x00-0x04
+  // bytes that select the custom fill-level glyphs (see setup()) reach the
+  // LCD untouched instead of risking truncation inside String's buffer.
+  lcd->setCursor(0, 1);
+  lcd->write((uint8_t)'[');
+  writeBar(subUnits);
+  lcd->write((uint8_t)']');
+  lcd->print(pct);
+}
+
+// Purely cosmetic: sweeps the bar from empty to full once, right after
+// WiFi connects, before the first real reading comes in.
+void playBootAnimation() {
+  lcd->clear();
+  lcd->setCursor(0, 0);
+  lcd->print("CLAUDE MONITOR");
+  lcd->setCursor(0, 1);
+  lcd->print("[          ]");
+  for (int units = 0; units <= 50; units += 2) {
+    lcd->setCursor(1, 1);
+    writeBar(units);
+    delay(25);
+  }
+  delay(300);
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(BUZZER_PIN, OUTPUT);
+  digitalWrite(BUZZER_PIN, LOW);
+
+  Wire.begin(LCD_SDA, LCD_SCL);
+  uint8_t addr = detectLcdAddress();
+  lcd = new LiquidCrystal_I2C(addr, 16, 2);
+  lcd->init();
+  lcd->backlight();
+
+  // 5 vertical fill levels per bar cell (1/5 through 5/5 columns lit),
+  // slots 0-4 — the classic HD44780 "analog bar graph" trick.
+  uint8_t level5[8] = {0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F};
+  uint8_t level1[8] = {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10};
+  uint8_t level2[8] = {0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18};
+  uint8_t level3[8] = {0x1C, 0x1C, 0x1C, 0x1C, 0x1C, 0x1C, 0x1C, 0x1C};
+  uint8_t level4[8] = {0x1E, 0x1E, 0x1E, 0x1E, 0x1E, 0x1E, 0x1E, 0x1E};
+  lcd->createChar(0, level5);
+  lcd->createChar(1, level1);
+  lcd->createChar(2, level2);
+  lcd->createChar(3, level3);
+  lcd->createChar(4, level4);
+
+  prefs.begin("claude-mon", false);
+  String saved = prefs.getString("backend", "");
+  saved.toCharArray(backendUrl, sizeof(backendUrl));
+
+  while (WiFi.status() != WL_CONNECTED || strlen(backendUrl) == 0) {
+    runSetupPortal();
+  }
+
+  playBootAnimation();
+  pollSession();
+  drawSession();
+}
+
+void loop() {
+  static unsigned long lastPoll = 0;
+  unsigned long now = millis();
+
+  if (now - lastPoll >= POLL_INTERVAL_MS) {
+    lastPoll = now;
+    if (WiFi.status() != WL_CONNECTED) {
+      runSetupPortal();
+    }
+    pollSession();
+    drawSession();
+  }
+
+  delay(50);
+}
