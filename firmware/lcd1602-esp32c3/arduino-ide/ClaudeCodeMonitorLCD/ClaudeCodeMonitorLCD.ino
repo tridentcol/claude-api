@@ -281,6 +281,14 @@ void runSetupPortal() {
 
 // Fast path on every boot after the first: try Improv-saved credentials
 // directly, no USB or phone needed if they still work.
+//
+// Must keep servicing Improv during this wait: esp-web-tools gives a
+// freshly-flashed device only ~10s to answer Improv before giving up on
+// the browser-based WiFi step. A device reflashed WITHOUT erasing already
+// has savedSsid set, so it lands here immediately -- if this loop didn't
+// service Improv too, the two ~10s windows would race and Improv would
+// almost always lose, silently skipping the WiFi step after every
+// non-erase reflash.
 bool tryReconnectSavedWifi() {
   if (strlen(savedSsid) == 0) return false;
   showLines("Conectando...", savedSsid);
@@ -288,7 +296,8 @@ bool tryReconnectSavedWifi() {
   WiFi.begin(savedSsid, savedPassword);
   unsigned long start = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - start < 10000) {
-    delay(250);
+    improvSerial.handleSerial();
+    delay(20);
   }
   return WiFi.status() == WL_CONNECTED;
 }
