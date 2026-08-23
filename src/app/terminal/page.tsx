@@ -81,7 +81,7 @@ export default function TerminalStatusPage() {
     <div className="flex min-h-screen flex-col items-center gap-8 bg-neutral-950 px-6 py-14 text-neutral-100">
       <header className="w-full max-w-xl text-center">
         <Link href="/" className="mb-4 inline-block text-xs text-neutral-500 hover:text-neutral-300">
-          ← Claude Session Monitor
+          ← Buzzy
         </Link>
         <h1 className="text-2xl font-semibold tracking-tight">Claude Code — estado en vivo</h1>
         <p className="mt-2 text-sm text-neutral-400">

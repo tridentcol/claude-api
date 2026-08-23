@@ -1,4 +1,4 @@
-// Claude Code Terminal Monitor — LCD 16x2 variant
+// Buzzy — LCD 16x2 variant
 // ESP32 DevKit (classic 30-pin) + LCD 16x2 I2C backpack + active buzzer.
 //
 // Mirrors http://localhost:3000/terminal on a physical LCD: polls the
@@ -25,7 +25,7 @@
 //    device can't reach a computer running the Improv step within
 //    IMPROV_WINDOW_MS of a fresh boot (e.g. moved somewhere without a
 //    computer, or credentials were erased), it opens its own WiFi network
-//    named ClaudeCodeMonitor-Setup — connect from a phone, same as before.
+//    named Buzzy-Setup — connect from a phone, same as before.
 //
 // Once WiFi + Bridge URL are both saved, /setup no longer runs on its own
 // (nothing left to configure on a normal boot). To go back in -- e.g. to
@@ -99,7 +99,7 @@ static const unsigned long QUESTION_REMINDER_MS = 20000;
 // How long to retry WiFi.reconnect() quietly before giving up and
 // re-opening the captive setup portal.
 static const unsigned long WIFI_RECONNECT_GRACE_MS = 30000;
-static const char *SETUP_AP_NAME = "ClaudeCodeMonitor-Setup";
+static const char *SETUP_AP_NAME = "Buzzy-Setup";
 // First-time setup only: how long to wait for Improv (browser-over-USB)
 // activity before falling back to the phone-based captive portal. Was
 // 45s -- confirmed live that's not enough: the browser's own reset-retry
@@ -107,7 +107,7 @@ static const char *SETUP_AP_NAME = "ClaudeCodeMonitor-Setup";
 // auto-reset circuit isn't reliably one-shot) plus normal human time
 // filling in the WiFi form can both easily eat past 45s combined, at
 // which point the device gives up on USB entirely and starts its own
-// ClaudeCodeMonitor-Setup AP mid-flow -- WiFiManager's blocking portal
+// Buzzy-Setup AP mid-flow -- WiFiManager's blocking portal
 // loop doesn't service Improv, so any WIFI_SETTINGS sent after that never
 // arrives. 5 minutes matches CONFIG_SERVER_WINDOW_MS below.
 static const unsigned long IMPROV_WINDOW_MS = 300000;
@@ -281,10 +281,10 @@ void handleConfigRoot() {
   String html =
       "<!doctype html><html><head><meta name='viewport' "
       "content='width=device-width,initial-scale=1'>"
-      "<title>Claude Code Monitor</title></head>"
+      "<title>Buzzy</title></head>"
       "<body style='font-family:-apple-system,sans-serif;background:#07090c;"
       "color:#eee;padding:2rem;max-width:420px;margin:0 auto'>"
-      "<h2 style='color:#22d3ee'>Claude Code Monitor</h2>"
+      "<h2 style='color:#22d3ee'>Buzzy</h2>"
       "<p style='color:#999;font-size:14px'>WiFi conectado. Un ultimo dato:</p>"
       "<form method='POST' action='/save'>" +
       configField("bridge", "Bridge URL (IP local de tu Mac)", bridgeUrl, "http://192.168.1.50:4317", 127) +
@@ -656,8 +656,8 @@ void setup() {
   // (LCD init, NVS/Preferences -- both take a real, variable amount of
   // time, worse right after a fresh flash-erase) has to wait until AFTER
   // this window, or the detection handshake gets missed entirely.
-  improvSerial.setDeviceInfo(ImprovTypes::ChipFamily::CF_ESP32, "ClaudeCodeMonitor",
-                              "1.0.0", "Claude Code Monitor",
+  improvSerial.setDeviceInfo(ImprovTypes::ChipFamily::CF_ESP32, "Buzzy",
+                              "1.0.0", "Buzzy",
                               "http://{LOCAL_IPV4}/setup");
   improvSerial.onImprovConnected(onImprovWifiConnected);
   improvSerial.onImprovError(onImprovWifiError);
@@ -716,7 +716,7 @@ void setup() {
     startConfigServer();
   }
 
-  showLines("CLAUDE CODE", "conectando...");
+  showLines("BUZZY", "conectando...");
   delay(500);
   poll();
   draw();

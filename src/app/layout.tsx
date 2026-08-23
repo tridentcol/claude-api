@@ -25,9 +25,9 @@ const terminalFont = VT323({
 });
 
 export const metadata: Metadata = {
-  title: "Claude Session Monitor",
+  title: "Buzzy",
   description:
-    "Dispositivo físico casero que muestra en vivo el consumo de tokens y el rate limit de tu sesión con la API de Claude.",
+    "Dispositivo físico de escritorio que muestra en vivo si Claude Code está trabajando, listo, o esperando tu respuesta.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

@@ -36,7 +36,7 @@ export default function Home() {
           className="text-cyan-300"
           style={{ fontFamily: "var(--font-pixel)", fontSize: "11px", letterSpacing: "0.1em" }}
         >
-          CLAUDE_MONITOR
+          BUZZY
         </a>
         <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm">
           <a
@@ -82,7 +82,7 @@ export default function Home() {
             className="text-5xl leading-[1.05] text-neutral-50 sm:text-6xl"
             style={{ fontFamily: "var(--font-terminal)" }}
           >
-            Claude Code Monitor
+            Buzzy
           </h1>
           <p className="mt-6 max-w-md text-base leading-relaxed text-neutral-400">
             Una pantalla física en tu escritorio que muestra, en vivo, si Claude Code está
@@ -96,7 +96,7 @@ export default function Home() {
         <div className="flex justify-center lg:justify-end">
           <Image
             src="/images/claude-code-monitor-front.png"
-            alt="Claude Code Monitor"
+            alt="Buzzy"
             width={1400}
             height={1560}
             className="h-auto w-full max-w-[480px]"
@@ -148,7 +148,7 @@ export default function Home() {
           <div className="order-1 flex flex-col items-center gap-10 lg:order-2">
             <Image
               src="/images/claude-code-monitor-angle.png"
-              alt="Claude Code Monitor, vista lateral"
+              alt="Buzzy, vista lateral"
               width={1280}
               height={1560}
               className="h-auto w-full max-w-[360px]"

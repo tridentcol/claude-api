@@ -28,7 +28,7 @@ export default function FlashPage() {
           className="text-cyan-300"
           style={{ fontFamily: "var(--font-pixel)", fontSize: "11px", letterSpacing: "0.1em" }}
         >
-          CLAUDE_MONITOR
+          BUZZY
         </Link>
         <Link href="/terminal" className="text-sm text-neutral-500 hover:text-neutral-300">
           Ver estado en vivo
@@ -113,7 +113,7 @@ export default function FlashPage() {
             <p className="font-semibold text-neutral-300">Reconfigurar sin computadora a mano</p>
             <p className="mt-1">
               Si el dispositivo no logra conectarse por USB en el primer minuto, abre su propia red
-              WiFi (<code>ClaudeCodeMonitor-Setup</code>) como respaldo — conéctate desde un
+              WiFi (<code>Buzzy-Setup</code>) como respaldo — conéctate desde un
               celular para configurarlo igual que antes. Importante: no mantengas el botón{" "}
               <strong>BOOT</strong> presionado mientras conectas el cable — eso lo manda a modo de
               flasheo y el firmware nunca arranca. Conecta el cable primero, y recién cuando ya
