@@ -1,69 +1,562 @@
 "use client";
 
-import Script from "next/script";
-import { useEffect, useRef } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
+import { ESPLoader, Transport } from "esptool-js";
+import {
+  ImprovError,
+  encodeGetCurrentStateCommand,
+  encodeWifiSettingsCommand,
+  listenForImprov,
+} from "@/lib/improv";
+import { RESET_ATTEMPTS, performResetAttempt } from "@/lib/reset-attempts";
 
 const MANIFEST_URL = "/firmware/claude-code-monitor-lcd.manifest.json";
+const RESET_LISTEN_TIMEOUT_MS = 3000;
+const RESET_SETTLE_MS = 350;
+const WIFI_CONNECT_TIMEOUT_MS = 20000;
 
-// esp-web-tools' <esp-web-install-button> supports a slot="activate" for a
-// fully custom trigger button (confirmed from its source: a <slot
-// name="activate"> wraps a default <button>, and a click anywhere inside
-// that slot — including slotted content — triggers the connect flow) plus
-// slot="unsupported" / slot="not-allowed" for on-brand fallback copy
-// instead of the library's defaults. Built via a raw HTML string so the
-// browser upgrades the custom element on insert; the content here is 100%
-// static, authored by us.
-const INSTALL_BUTTON_HTML = `
-  <esp-web-install-button manifest="${MANIFEST_URL}">
-    <button slot="activate" class="claude-monitor-connect-btn">Instalar</button>
-    <span slot="unsupported" class="claude-monitor-connect-fallback">
-      Requiere Chrome o Edge en una computadora.
-    </span>
-    <span slot="not-allowed" class="claude-monitor-connect-fallback">
-      Requiere HTTPS — ábrelo desde el sitio publicado.
-    </span>
-  </esp-web-install-button>
-`;
+interface ManifestPart {
+  path: string;
+  offset: number;
+}
+
+interface Manifest {
+  builds: { parts: ManifestPart[] }[];
+}
+
+type FlashPhase =
+  | { step: "idle" }
+  | { step: "erase-choice" }
+  | { step: "flashing"; percent: number; label: string }
+  | { step: "resetting"; attempt: number; maxAttempts: number }
+  | { step: "wifi-form"; error?: string }
+  | { step: "wifi-connecting" }
+  | { step: "auto-configuring" }
+  | { step: "success"; deviceUrl: string | null; bridgeUrl: string | null }
+  | { step: "error"; message: string; canRetryResetOnly?: boolean };
+
+interface Session {
+  transport: Transport;
+  esploader: ESPLoader;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function describeError(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  return "Ocurrió un error inesperado durante el flasheo.";
+}
+
+// Probes a local bridge server's /whoami (see claude-code-monitor-plugin/
+// scripts/bridge-server.js and src/app/api/whoami/route.ts) for this Mac's
+// own LAN IP, so the device's Bridge URL can be filled in and saved
+// automatically instead of asking the user to type their Mac's IP by hand
+// on the device's onboard /setup page.
+async function probeWhoami(url: string, timeoutMs: number): Promise<{ ip: string; port: number } | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (typeof data.ip === "string" && typeof data.port === "number") {
+      return { ip: data.ip, port: data.port };
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Best-effort: tries the plugin bridge (4317) then a plain `npm run dev`
+// (3000), and if either answers, POSTs the Bridge URL straight to the
+// device's own /save endpoint over the LAN -- the same form the onboard
+// /setup page submits. `no-cors` means we can't read the response, so a
+// resolved fetch is treated as "sent", not as a confirmed save; the manual
+// "Visitar dispositivo" link stays available as a fallback either way.
+async function autoConfigureBridge(deviceUrl: string): Promise<string | null> {
+  const candidates = ["http://localhost:4317/whoami", "http://localhost:3000/api/whoami"];
+  let found: { ip: string; port: number } | null = null;
+  for (const url of candidates) {
+    found = await probeWhoami(url, 1500);
+    if (found) break;
+  }
+  if (!found) return null;
+  const bridgeUrl = `http://${found.ip}:${found.port}`;
+  try {
+    const saveUrl = deviceUrl.replace(/\/setup\/?$/, "/save");
+    await fetch(saveUrl, {
+      method: "POST",
+      mode: "no-cors",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: `bridge=${encodeURIComponent(bridgeUrl)}`,
+    });
+  } catch {
+    return null;
+  }
+  return bridgeUrl;
+}
+
+function describeImprovError(code: number): string {
+  switch (code) {
+    case ImprovError.UNABLE_TO_CONNECT:
+      return "El dispositivo no pudo conectarse a esa red — revisa el nombre y la contraseña.";
+    case ImprovError.NOT_AUTHORIZED:
+      return "El dispositivo no está autorizado para recibir credenciales ahora.";
+    default:
+      return "El dispositivo reportó un error al intentar conectarse.";
+  }
+}
+
+// Browser-only feature checks. Assumes support/secure during SSR and the
+// first client paint (matches this product's target audience -- Chrome/Edge
+// desktop over HTTPS) so there's no flash of the fallback copy for the
+// common case; useSyncExternalStore corrects it post-hydration without the
+// setState-in-effect cascading-render footgun (no subscription needed since
+// neither value changes during the component's lifetime).
+const noopSubscribe = () => () => {};
+
+function useSerialSupported(): boolean {
+  return useSyncExternalStore(
+    noopSubscribe,
+    () => "serial" in navigator,
+    () => true,
+  );
+}
+
+function useSecureContext(): boolean {
+  return useSyncExternalStore(
+    noopSubscribe,
+    () => window.isSecureContext,
+    () => true,
+  );
+}
 
 export default function ConnectDeviceButton() {
-  const containerRef = useRef<HTMLDivElement>(null);
+  const supported = useSerialSupported();
+  const secure = useSecureContext();
+  const [phase, setPhase] = useState<FlashPhase>({ step: "idle" });
+  const [ssid, setSsid] = useState("");
+  const [password, setPassword] = useState("");
+  const sessionRef = useRef<Session | null>(null);
 
-  useEffect(() => {
-    if (!containerRef.current) return;
-    if (containerRef.current.querySelector("esp-web-install-button")) return;
-    containerRef.current.innerHTML = INSTALL_BUTTON_HTML;
-  }, []);
+  function closeAndReset() {
+    sessionRef.current = null;
+    setSsid("");
+    setPassword("");
+    setPhase({ step: "idle" });
+  }
+
+  async function handleInstallClick() {
+    let port: SerialPort;
+    try {
+      port = await navigator.serial.requestPort();
+    } catch {
+      return; // user cancelled the browser's port picker
+    }
+    const transport = new Transport(port, false);
+    const esploader = new ESPLoader({
+      transport,
+      baudrate: 115200,
+      terminal: {
+        clean: () => {},
+        write: () => {},
+        writeLine: (line: string) => console.log("[flash]", line),
+      },
+    });
+    sessionRef.current = { transport, esploader };
+    setPhase({ step: "erase-choice" });
+  }
+
+  async function startFlashing(eraseAll: boolean) {
+    const session = sessionRef.current;
+    if (!session) return;
+    const { esploader } = session;
+    try {
+      setPhase({ step: "flashing", percent: 0, label: "Conectando..." });
+      await esploader.main();
+
+      const manifest: Manifest = await fetch(MANIFEST_URL).then((r) => r.json());
+      const manifestParts = manifest.builds[0].parts;
+      const fileArray = await Promise.all(
+        manifestParts.map(async (part) => {
+          const buffer = await fetch(part.path).then((r) => r.arrayBuffer());
+          return { data: new Uint8Array(buffer), address: part.offset };
+        }),
+      );
+      // written/total from esptool-js are COMPRESSED bytes for the file
+      // currently being written -- comparing them straight against raw file
+      // sizes undercounts (compressed is much smaller), and weighting every
+      // file equally overcounts the three tiny parts (~3% of real bytes,
+      // ~2% of real time) against the ~1.15MB app image. Blend the two: use
+      // written/total as a dimensionless 0..1 fraction *within* the current
+      // file, then apply that fraction to the file's own share of the raw
+      // byte total -- proportional to what's actually being transferred.
+      const rawSizes = fileArray.map((f) => f.data.length);
+      const totalRawBytes = rawSizes.reduce((sum, n) => sum + n, 0);
+      const rawBytesBeforeFile = rawSizes.map((_, i) => rawSizes.slice(0, i).reduce((sum, n) => sum + n, 0));
+
+      setPhase({ step: "flashing", percent: 0, label: "Escribiendo firmware..." });
+      await esploader.writeFlash({
+        fileArray,
+        flashMode: "dio",
+        flashFreq: "80m",
+        flashSize: "keep",
+        eraseAll,
+        compress: true,
+        reportProgress: (fileIndex, written, total) => {
+          const fileFraction = total > 0 ? written / total : 0;
+          const doneRawEquivalent = rawBytesBeforeFile[fileIndex] + fileFraction * rawSizes[fileIndex];
+          const percent =
+            totalRawBytes > 0 ? Math.min(100, Math.round((doneRawEquivalent / totalRawBytes) * 100)) : 0;
+          setPhase({ step: "flashing", percent, label: "Escribiendo firmware..." });
+        },
+      });
+
+      await reconnectAfterFlash(session);
+    } catch (err) {
+      setPhase({ step: "error", message: describeError(err) });
+    }
+  }
+
+  async function reconnectAfterFlash(session: Session) {
+    const { transport, esploader } = session;
+    for (let i = 0; i < RESET_ATTEMPTS.length; i++) {
+      setPhase({ step: "resetting", attempt: i + 1, maxAttempts: RESET_ATTEMPTS.length });
+      try {
+        await performResetAttempt(esploader, RESET_ATTEMPTS[i]);
+        await transport.disconnect();
+        await transport.connect(115200);
+        await sleep(RESET_SETTLE_MS);
+
+        let alive = false;
+        await transport.write(encodeGetCurrentStateCommand());
+        await listenForImprov(transport, RESET_LISTEN_TIMEOUT_MS, (frame) => {
+          if (frame.type === "state" || frame.type === "error") {
+            alive = true;
+            return true;
+          }
+          return false;
+        });
+        if (alive) {
+          setPhase({ step: "wifi-form" });
+          return;
+        }
+      } catch {
+        // this reset variant didn't work -- fall through to the next one
+      }
+    }
+    setPhase({
+      step: "error",
+      canRetryResetOnly: true,
+      message:
+        "El dispositivo quedó flasheado, pero no respondió tras varios intentos de reinicio automático. Prueba presionando el botón EN/RST de la placa, o reintenta.",
+    });
+  }
+
+  async function submitWifi(e: React.FormEvent) {
+    e.preventDefault();
+    const session = sessionRef.current;
+    if (!session) return;
+    const { transport } = session;
+    setPhase({ step: "wifi-connecting" });
+    try {
+      let gotResponse = false;
+      let errorMessage: string | null = null;
+      let deviceUrl: string | null = null;
+      await transport.write(encodeWifiSettingsCommand(ssid, password));
+      await listenForImprov(transport, WIFI_CONNECT_TIMEOUT_MS, (frame) => {
+        if (frame.type === "error" && frame.error !== ImprovError.NONE) {
+          gotResponse = true;
+          errorMessage = describeImprovError(frame.error);
+          return true;
+        }
+        if (frame.type === "rpcResponse") {
+          gotResponse = true;
+          deviceUrl = frame.values[0] ?? null;
+          return true;
+        }
+        return false;
+      });
+      if (!gotResponse) {
+        setPhase({ step: "wifi-form", error: "No hubo respuesta del dispositivo. Intenta de nuevo." });
+      } else if (errorMessage) {
+        setPhase({ step: "wifi-form", error: errorMessage });
+      } else {
+        setPhase({ step: "auto-configuring" });
+        const bridgeUrl = deviceUrl ? await autoConfigureBridge(deviceUrl) : null;
+        setPhase({ step: "success", deviceUrl, bridgeUrl });
+      }
+    } catch {
+      setPhase({ step: "wifi-form", error: "Se perdió la conexión con el dispositivo. Intenta de nuevo." });
+    }
+  }
+
+  if (!supported) {
+    return <span className="block text-sm text-neutral-400">Requiere Chrome o Edge en una computadora.</span>;
+  }
+  if (!secure) {
+    return (
+      <span className="block text-sm text-neutral-400">Requiere HTTPS — ábrelo desde el sitio publicado.</span>
+    );
+  }
 
   return (
     <>
-      <style>{`
-        .claude-monitor-connect-btn {
-          display: inline-flex;
-          align-items: center;
-          padding: 14px 32px;
-          font-family: var(--font-geist-sans, sans-serif);
-          font-size: 15px;
-          font-weight: 500;
-          color: #07090c;
-          background: #22d3ee;
-          border: none;
-          border-radius: 6px;
-          cursor: pointer;
-          transition: background 0.15s ease;
-        }
-        .claude-monitor-connect-btn:hover { background: #67e8f9; }
-        .claude-monitor-connect-fallback {
-          display: block;
-          font-size: 13px;
-          color: #a1a1aa;
-        }
-      `}</style>
-      <Script
-        type="module"
-        src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"
-        strategy="afterInteractive"
-      />
-      <div ref={containerRef} />
+      <button
+        type="button"
+        onClick={handleInstallClick}
+        className="inline-flex items-center rounded-md bg-cyan-400 px-8 py-3.5 text-[15px] font-medium text-[#07090c] transition-colors hover:bg-cyan-300"
+      >
+        Instalar
+      </button>
+
+      {phase.step !== "idle" && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4">
+          <div className="w-full max-w-sm rounded-lg border border-neutral-800 bg-neutral-950 p-6 text-neutral-100 shadow-xl">
+            {phase.step === "erase-choice" && (
+              <EraseChoiceStep onCancel={closeAndReset} onContinue={startFlashing} />
+            )}
+            {phase.step === "flashing" && <FlashingStep percent={phase.percent} label={phase.label} />}
+            {phase.step === "resetting" && (
+              <ResettingStep attempt={phase.attempt} maxAttempts={phase.maxAttempts} />
+            )}
+            {phase.step === "wifi-form" && (
+              <WifiFormStep
+                ssid={ssid}
+                password={password}
+                error={phase.error}
+                onSsidChange={setSsid}
+                onPasswordChange={setPassword}
+                onSubmit={submitWifi}
+                onCancel={closeAndReset}
+              />
+            )}
+            {phase.step === "wifi-connecting" && <WifiConnectingStep />}
+            {phase.step === "auto-configuring" && <AutoConfiguringStep />}
+            {phase.step === "success" && (
+              <SuccessStep deviceUrl={phase.deviceUrl} bridgeUrl={phase.bridgeUrl} onClose={closeAndReset} />
+            )}
+            {phase.step === "error" && (
+              <ErrorStep
+                message={phase.message}
+                canRetryResetOnly={phase.canRetryResetOnly}
+                onRetryReset={() => sessionRef.current && reconnectAfterFlash(sessionRef.current)}
+                onClose={closeAndReset}
+              />
+            )}
+          </div>
+        </div>
+      )}
     </>
+  );
+}
+
+function EraseChoiceStep({
+  onCancel,
+  onContinue,
+}: {
+  onCancel: () => void;
+  onContinue: (eraseAll: boolean) => void;
+}) {
+  const [erase, setErase] = useState(false);
+  return (
+    <div className="space-y-4">
+      <h2 className="text-lg font-semibold">Antes de instalar</h2>
+      <label className="flex items-start gap-2 text-sm text-neutral-300">
+        <input
+          type="checkbox"
+          checked={erase}
+          onChange={(e) => setErase(e.target.checked)}
+          className="mt-1"
+        />
+        Borrar el dispositivo antes de instalar (se pierden el WiFi y el Bridge URL guardados)
+      </label>
+      <div className="flex justify-end gap-3 pt-2 text-sm">
+        <button type="button" onClick={onCancel} className="text-neutral-400 hover:text-neutral-200">
+          Cancelar
+        </button>
+        <button
+          type="button"
+          onClick={() => onContinue(erase)}
+          className="rounded-md bg-cyan-400 px-4 py-2 font-medium text-[#07090c] hover:bg-cyan-300"
+        >
+          Instalar
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function FlashingStep({ percent, label }: { percent: number; label: string }) {
+  return (
+    <div className="space-y-4">
+      <h2 className="text-lg font-semibold">{label}</h2>
+      <div className="h-2 w-full overflow-hidden rounded-full bg-neutral-800">
+        <div className="h-full bg-cyan-400 transition-all" style={{ width: `${percent}%` }} />
+      </div>
+      <p className="text-sm text-neutral-400">{percent}% — no cierres esta pestaña.</p>
+    </div>
+  );
+}
+
+function ResettingStep({ attempt, maxAttempts }: { attempt: number; maxAttempts: number }) {
+  return (
+    <div className="space-y-3">
+      <h2 className="text-lg font-semibold">Reiniciando el dispositivo…</h2>
+      <p className="text-sm text-neutral-400">
+        Intento {attempt}/{maxAttempts} — no hace falta que hagas nada.
+      </p>
+    </div>
+  );
+}
+
+function WifiFormStep({
+  ssid,
+  password,
+  error,
+  onSsidChange,
+  onPasswordChange,
+  onSubmit,
+  onCancel,
+}: {
+  ssid: string;
+  password: string;
+  error?: string;
+  onSsidChange: (v: string) => void;
+  onPasswordChange: (v: string) => void;
+  onSubmit: (e: React.FormEvent) => void;
+  onCancel: () => void;
+}) {
+  return (
+    <form onSubmit={onSubmit} className="space-y-4">
+      <h2 className="text-lg font-semibold">Configura el WiFi</h2>
+      {error && <p className="text-sm text-red-400">{error}</p>}
+      <div className="space-y-2">
+        <label className="block text-xs text-neutral-400">Nombre de la red</label>
+        <input
+          type="text"
+          required
+          value={ssid}
+          onChange={(e) => onSsidChange(e.target.value)}
+          className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
+        />
+      </div>
+      <div className="space-y-2">
+        <label className="block text-xs text-neutral-400">Contraseña</label>
+        <input
+          type="password"
+          value={password}
+          onChange={(e) => onPasswordChange(e.target.value)}
+          className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
+        />
+      </div>
+      <div className="flex justify-end gap-3 pt-2 text-sm">
+        <button type="button" onClick={onCancel} className="text-neutral-400 hover:text-neutral-200">
+          Cancelar
+        </button>
+        <button type="submit" className="rounded-md bg-cyan-400 px-4 py-2 font-medium text-[#07090c] hover:bg-cyan-300">
+          Conectar
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function WifiConnectingStep() {
+  return (
+    <div className="space-y-3">
+      <h2 className="text-lg font-semibold">Conectando a la red…</h2>
+      <p className="text-sm text-neutral-400">Puede tardar unos segundos.</p>
+    </div>
+  );
+}
+
+function AutoConfiguringStep() {
+  return (
+    <div className="space-y-3">
+      <h2 className="text-lg font-semibold">Buscando el puente de datos…</h2>
+      <p className="text-sm text-neutral-400">
+        Revisando si el plugin o `npm run dev` ya están corriendo en esta Mac, para configurar el Bridge URL
+        solo.
+      </p>
+    </div>
+  );
+}
+
+function SuccessStep({
+  deviceUrl,
+  bridgeUrl,
+  onClose,
+}: {
+  deviceUrl: string | null;
+  bridgeUrl: string | null;
+  onClose: () => void;
+}) {
+  return (
+    <div className="space-y-4">
+      <h2 className="text-lg font-semibold text-cyan-300">¡Dispositivo conectado!</h2>
+      {bridgeUrl ? (
+        <p className="text-sm text-neutral-300">
+          Bridge URL configurado automáticamente en <span className="text-cyan-300">{bridgeUrl}</span>. Ya
+          debería estar mostrando tu sesión de Claude Code.
+        </p>
+      ) : (
+        <p className="text-sm text-neutral-300">
+          No encontré el plugin ni `npm run dev` corriendo en esta Mac para configurar el Bridge URL solo —
+          termina el setup manualmente en la página del dispositivo.
+        </p>
+      )}
+      {deviceUrl && (
+        <a
+          href={deviceUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="block rounded-md bg-cyan-400 px-4 py-2 text-center font-medium text-[#07090c] hover:bg-cyan-300"
+        >
+          {bridgeUrl ? "Ver dispositivo" : "Visitar dispositivo"}
+        </a>
+      )}
+      <button type="button" onClick={onClose} className="w-full text-center text-sm text-neutral-400 hover:text-neutral-200">
+        Cerrar
+      </button>
+    </div>
+  );
+}
+
+function ErrorStep({
+  message,
+  canRetryResetOnly,
+  onRetryReset,
+  onClose,
+}: {
+  message: string;
+  canRetryResetOnly?: boolean;
+  onRetryReset: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="space-y-4">
+      <h2 className="text-lg font-semibold text-red-400">Algo falló</h2>
+      <p className="text-sm text-neutral-300">{message}</p>
+      <div className="flex justify-end gap-3 pt-2 text-sm">
+        <button type="button" onClick={onClose} className="text-neutral-400 hover:text-neutral-200">
+          Cerrar
+        </button>
+        {canRetryResetOnly && (
+          <button
+            type="button"
+            onClick={onRetryReset}
+            className="rounded-md bg-cyan-400 px-4 py-2 font-medium text-[#07090c] hover:bg-cyan-300"
+          >
+            Reintentar
+          </button>
+        )}
+      </div>
+    </div>
   );
 }

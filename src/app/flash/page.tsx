@@ -15,7 +15,7 @@ const STEPS = [
   {
     n: "03",
     title: "Configura el WiFi ahí mismo",
-    body: "Elige tu red y confirma la dirección de tu Mac, en la misma pestaña.",
+    body: "Elige tu red, en la misma pestaña. El Bridge URL se detecta y configura solo.",
   },
 ];
 

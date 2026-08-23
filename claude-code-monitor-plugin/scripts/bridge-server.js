@@ -16,8 +16,24 @@
 // its "Bridge URL" at this server's host:port instead.
 
 const http = require("http");
+const os = require("os");
 
 const PORT = Number(process.env.CLAUDE_MONITOR_PORT) || 4317;
+
+// Picks this machine's LAN-facing IPv4 address, the same one a device on the
+// same network would use to reach this bridge. Used by /whoami so the
+// browser-based flashing flow (src/components/ConnectDeviceButton.tsx) can
+// fill in the device's Bridge URL automatically instead of asking the user
+// to type their Mac's IP by hand.
+function getLanIPv4() {
+  const interfaces = os.networkInterfaces();
+  for (const name of Object.keys(interfaces)) {
+    for (const iface of interfaces[name] || []) {
+      if (iface.family === "IPv4" && !iface.internal) return iface.address;
+    }
+  }
+  return null;
+}
 
 const state = {
   status: "working",
@@ -122,11 +138,32 @@ function send(res, code, body) {
   res.writeHead(code, {
     "Content-Type": "application/json",
     "Content-Length": Buffer.byteLength(json),
+    // Only /whoami is actually meant to be fetched from a browser (the
+    // flash page, probing http://localhost:PORT/whoami) -- CORS doesn't
+    // apply to the ESP32's plain HTTPClient requests against /api/hook, so
+    // this is harmless to send unconditionally rather than special-casing.
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Private-Network": "true",
   });
   res.end(json);
 }
 
 const server = http.createServer((req, res) => {
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Private-Network": "true",
+      "Access-Control-Allow-Methods": "GET",
+    });
+    return res.end();
+  }
+
+  if (req.method === "GET" && req.url === "/whoami") {
+    const ip = getLanIPv4();
+    if (!ip) return send(res, 404, { ok: false, error: "no LAN address found" });
+    return send(res, 200, { ok: true, ip, port: PORT });
+  }
+
   if (req.method === "GET" && req.url === "/api/hook") {
     return send(res, 200, state);
   }
