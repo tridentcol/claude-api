@@ -39,6 +39,32 @@ Prefer building from source in Arduino IDE instead of the browser flasher?
 Open `lcd1602-esp32c3/arduino-ide/ClaudeCodeMonitorLCD/ClaudeCodeMonitorLCD.ino`
 directly — same code the browser flasher's binary is built from.
 
+**Required one-line patch to the "Improv WiFi Library" dependency** (confirmed
+2026-08-23, not yet upstreamed): stock `ImprovWiFiLibrary.cpp`'s
+`parseImprovSerial()` sets `_position = 0` and then `return
+onCommandCallback(command);` for a successfully-dispatched RPC frame.
+`onCommandCallback` returns `true` for known commands, and `handleSerial()`
+treats a `true` return as "store this byte" -- so the checksum byte of the
+frame that just finished gets written into `_buffer[0]` and `_position` is
+left at `1`, not `0`. The *very next* Improv frame sent over that connection
+then starts one byte out of phase and is silently dropped in full, byte by
+byte, with no error and no way to resync. This is invisible for a single
+request-per-connection exchange, but deterministically breaks the second
+command sent back-to-back on the same connection -- which is exactly what
+the `/flash` wizard does (`GET_CURRENT_STATE` immediately followed by
+`GET_WIFI_NETWORKS`), so the WiFi network picker always came back empty.
+Fix: in that `if (type == ImprovTypes::ImprovSerialType::TYPE_RPC)` block,
+drop the `_position = 0;` line, call `onCommandCallback(command);` without
+returning its value, and `return false;` instead -- letting
+`handleSerial()`'s own `else { _position = 0; }` branch do the reset
+cleanly. (While in there, `getAvailableWifiNetworks()`'s
+`std::string{WiFi.RSSI(id)}` also doesn't do what it looks like -- it hits
+the `initializer_list<char>` overload and truncates the RSSI int to one
+garbage byte; swap in `std::to_string(WiFi.RSSI(id))`.) Apply both by hand
+to your installed copy (Arduino IDE → Library Manager → "Improv WiFi
+Library") after installing it -- Library Manager reinstalls/updates will
+overwrite this patch, so re-apply after any update to that library.
+
 ---
 
 ## claude.ai Usage Monitor

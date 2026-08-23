@@ -647,7 +647,10 @@ void setup() {
   // erase, before tryReconnectSavedWifi() would otherwise ever call
   // WiFi.mode() itself (it returns immediately when savedSsid is empty).
   // Cheap, non-blocking call -- doesn't meaningfully eat into the early
-  // Improv-response budget below.
+  // Improv-response budget below. (Turned out not to be why the network
+  // scan was coming back empty -- see firmware/README.md's "Required
+  // one-line patch to the Improv WiFi Library" note for the real bug --
+  // but still correct/worth keeping defensively.)
   WiFi.mode(WIFI_STA);
 
   // Improv must start responding as early as physically possible: ESP Web
