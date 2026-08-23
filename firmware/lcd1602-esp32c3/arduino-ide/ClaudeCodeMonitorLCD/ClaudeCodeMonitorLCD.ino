@@ -2,51 +2,68 @@
 // ESP32 DevKit (classic 30-pin) + LCD 16x2 I2C backpack + active buzzer.
 //
 // Mirrors http://localhost:3000/terminal on a physical LCD: polls the
-// local Claude Code hooks bridge (src/app/api/hook/route.ts in the
-// claude-api repo) directly over your LAN. No sessionKey, no Org ID, no
-// Vercel involved at all — just your Mac's local IP.
+// local Claude Code hooks bridge (src/app/api/hook/route.ts, or the
+// claude-code-monitor-plugin's standalone server) directly over your LAN.
+// No sessionKey, no Org ID, no Vercel involved at all — just your Mac's
+// local IP.
 //
-// Requires, on the Mac running Claude Code:
-//   1. `npm run dev` running (the claude-api Next.js app)
-//   2. The Claude Code hooks registered in ~/.claude/settings.json
-//      (statusLine + SessionStart/SessionEnd/UserPromptSubmit/PreToolUse/
-//      PostToolUse/PostToolUseFailure/PreCompact/PostCompact/
-//      PermissionRequest/Notification/Stop, all posting to
-//      http://localhost:3000/api/hook) — see /terminal on the web app for
-//      the setup note.
+// Requires, on the Mac running Claude Code, ONE of:
+//   - the claude-code-monitor Claude Code plugin (bridge on port 4317), or
+//   - `npm run dev` in the claude-api repo (bridge on port 3000)
 //
-// Setup portal asks for WiFi + one field: "Bridge URL" — your Mac's local
-// IP and port, e.g. http://172.17.0.172:3000. Find yours on macOS with:
-//   ipconfig getifaddr en0
+// ---------- WiFi setup: two paths ----------
+//
+// 1. Improv Wi-Fi (primary, browser-based, no phone needed): flash from
+//    /flash in a browser that supports Web Serial (Chrome/Edge desktop).
+//    Right after flashing, the SAME browser tab offers a WiFi network
+//    picker over the USB cable — no separate access point, no phone. Once
+//    connected, the device serves its own tiny setup page (this is what
+//    the "visit device" link/button points you to) asking for exactly one
+//    more thing: the Bridge URL. Submit it there, done, all in one tab.
+//
+// 2. Captive portal fallback (phone-based, unchanged from before): if the
+//    device can't reach a computer running the Improv step within
+//    IMPROV_WINDOW_MS of a fresh boot (e.g. moved somewhere without a
+//    computer, or credentials were erased), it opens its own WiFi network
+//    named ClaudeCodeMonitor-Setup — connect from a phone, same as before.
 //
 // Row 0: current project (or model, if no project yet) + connectivity dot
 //        (* = last poll OK, x = failed).
 // Row 1: depends on state — the tool currently running, "LISTO" + context
 //        %, the permission/question message, "COMPACTANDO...", or
-//        "SESION TERMINADA". Three distinct buzzer rhythms (see "Sound
-//        design" below): a soft chirp entering "working", a short-short-
-//        long chime entering "ready", and 4 quick pulses entering
-//        "question" — repeated every 20s while still waiting, so it's
-//        hard to miss even away from the desk.
+//        "SESION TERMINADA". Three distinct buzzer rhythms: a soft chirp
+//        entering "working", a short-short-long chime entering "ready",
+//        and 4 quick pulses entering "question" — repeated every 20s
+//        while still waiting, so it's hard to miss even away from the
+//        desk.
 //
 // Robustness notes (this is meant to run unattended for weeks):
+//   - Saved WiFi credentials are tried directly on every boot after the
+//     first — no USB or phone needed unless that fails.
 //   - A dropped WiFi connection retries quietly via WiFi.reconnect() for
-//     30s before falling back to the captive setup portal — a router
-//     reboot or brief interference no longer strands the device in
-//     "SETUP MODE" waiting for someone to reconfigure it by hand.
+//     30s before falling back to the captive portal — a router reboot or
+//     brief interference no longer strands the device in "SETUP MODE".
 //   - All live state (status/project/model/tool/message) lives in
-//     fixed-size char buffers, not Arduino String objects, so repeated
-//     updates every 2s can't fragment the heap over days of uptime.
+//     fixed-size char buffers, not Arduino String, so repeated updates
+//     every 2s can't fragment the heap over days of uptime.
 //   - Set VERBOSE_SERIAL to 0 below for quiet long-term operation (still
 //     prints WiFi/setup events, just not the per-poll HTTP log line).
 //
 // Wiring: LCD SDA->GPIO21, SCL->GPIO22, VCC->5V, GND->GND.
 //         Buzzer +->GPIO13, -->GND.
+//
+// Required libraries (Arduino IDE > Library Manager): "LiquidCrystal I2C",
+// "ArduinoJson", "WiFiManager", "Improv WiFi Library". Board package:
+// "esp32 by Espressif Systems", board "ESP32 Dev Module". (End users
+// flashing from /flash need none of this — it's only for building from
+// source.)
 
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
+#include <ImprovWiFiLibrary.h>
 #include <LiquidCrystal_I2C.h>
 #include <Preferences.h>
+#include <WebServer.h>
 #include <WiFi.h>
 #include <WiFiManager.h>
 #include <Wire.h>
@@ -67,11 +84,21 @@ static const unsigned long QUESTION_REMINDER_MS = 20000;
 // re-opening the captive setup portal.
 static const unsigned long WIFI_RECONNECT_GRACE_MS = 30000;
 static const char *SETUP_AP_NAME = "ClaudeCodeMonitor-Setup";
+// First-time setup only: how long to wait for Improv (browser-over-USB)
+// activity before falling back to the phone-based captive portal.
+static const unsigned long IMPROV_WINDOW_MS = 45000;
+// How long the onboard /setup config page stays reachable waiting for the
+// Bridge URL to be submitted, once WiFi connects via Improv.
+static const unsigned long CONFIG_SERVER_WINDOW_MS = 300000;
 
 LiquidCrystal_I2C *lcd = nullptr;
 Preferences prefs;
+ImprovWiFi improvSerial(&Serial);
+WebServer configServer(80);
 
 char bridgeUrl[128] = "";
+char savedSsid[64] = "";
+char savedPassword[64] = "";
 
 // Fixed-size buffers, not String -- this state gets overwritten every
 // poll, forever, and Arduino String reallocation on a long-running ESP32
@@ -85,6 +112,9 @@ char message[128] = "";
 int contextPct = -1;
 bool lastPollOk = false;
 
+bool configServerRunning = false;
+bool setupComplete = false;
+
 // While status stays "question", nudge again periodically instead of
 // beeping once and going silent -- a single beep is easy to miss if
 // you're away from the desk.
@@ -92,11 +122,7 @@ static unsigned long lastQuestionReminder = 0;
 
 // ---------- Sound design ----------
 // This is a 2-pin ACTIVE buzzer: it only takes on/off, there's no pitch or
-// tone control (no tone()/ledcWriteTone() will change how it sounds -- it
-// has its own fixed-frequency internal oscillator). So "good sound design"
-// here means distinct, recognizable RHYTHMS -- pulse count, length, and
-// spacing -- the same trick game consoles used for beeper-only sound
-// effects before they had real audio chips.
+// tone control. Distinct RHYTHMS instead of distinct tones.
 
 void beepRaw(unsigned int ms) {
   digitalWrite(BUZZER_PIN, HIGH);
@@ -104,16 +130,10 @@ void beepRaw(unsigned int ms) {
   digitalWrite(BUZZER_PIN, LOW);
 }
 
-// "Se puso a trabajar" -- un solo chirp corto y discreto. Pasa seguido
-// (cada prompt nuevo), asi que se mantiene casi imperceptible: una
-// confirmacion, no una alarma.
 void soundWorking() {
   beepRaw(35);
 }
 
-// "Listo" -- corto-corto-largo. Un mini "listo!" hecho solo con ritmo,
-// sin necesitar tono: dos toques rapidos que anuncian, y uno largo que
-// cierra, como un acorde de resolucion.
 void soundReady() {
   beepRaw(70);
   delay(55);
@@ -122,9 +142,6 @@ void soundReady() {
   beepRaw(240);
 }
 
-// "Te necesita" -- 4 pulsos cortos y parejos, deliberadamente mas rapido
-// y repetitivo que "listo", para que se distinga sin mirar la pantalla:
-// se siente urgente por el ritmo, no por el tono.
 void soundQuestion() {
   for (int i = 0; i < 4; i++) {
     beepRaw(55);
@@ -150,6 +167,77 @@ void showLines(const char *line1, const char *line2) {
   lcd->print(line2);
 }
 
+// ---------- Onboard config webpage (Bridge URL) ----------
+// Served once WiFi connects via Improv. This is what the Improv deviceUrl
+// (http://{LOCAL_IPV4}/setup) points a visitor to -- lets you finish setup
+// in the SAME browser tab used to flash, no phone required.
+
+void handleConfigRoot() {
+  String html =
+      "<!doctype html><html><head><meta name='viewport' "
+      "content='width=device-width,initial-scale=1'>"
+      "<title>Claude Code Monitor</title></head>"
+      "<body style='font-family:-apple-system,sans-serif;background:#07090c;"
+      "color:#eee;padding:2rem;max-width:420px;margin:0 auto'>"
+      "<h2 style='color:#22d3ee'>Claude Code Monitor</h2>"
+      "<p style='color:#999;font-size:14px'>WiFi conectado. Un ultimo dato:</p>"
+      "<form method='POST' action='/save'>"
+      "<label style='font-size:13px;color:#aaa'>Bridge URL (IP local de tu "
+      "Mac)</label><br>"
+      "<input name='bridge' style='width:100%;padding:10px;margin:8px "
+      "0;background:#111;color:#eee;border:1px solid #333;border-radius:6px' "
+      "value='" +
+      String(bridgeUrl) +
+      "' placeholder='http://192.168.1.50:4317'><br>"
+      "<button type='submit' style='padding:12px 24px;background:#22d3ee;"
+      "color:#07090c;border:none;border-radius:8px;font-weight:600'>"
+      "Guardar</button>"
+      "</form></body></html>";
+  configServer.send(200, "text/html", html);
+}
+
+void handleConfigSave() {
+  if (configServer.hasArg("bridge")) {
+    strncpy(bridgeUrl, configServer.arg("bridge").c_str(), sizeof(bridgeUrl) - 1);
+    prefs.putString("bridge", bridgeUrl);
+  }
+  configServer.send(
+      200, "text/html",
+      "<!doctype html><html><body style='font-family:-apple-system,sans-serif;"
+      "background:#07090c;color:#4ade80;padding:2rem;text-align:center'>"
+      "<h2>Listo</h2><p style='color:#999'>Ya puedes cerrar esta "
+      "pestana.</p></body></html>");
+  setupComplete = true;
+}
+
+void startConfigServer() {
+  if (configServerRunning) return;
+  configServer.on("/", HTTP_GET, handleConfigRoot);
+  configServer.on("/setup", HTTP_GET, handleConfigRoot);
+  configServer.on("/save", HTTP_POST, handleConfigSave);
+  configServer.begin();
+  configServerRunning = true;
+}
+
+// ---------- Improv WiFi (primary setup path, over USB) ----------
+
+void onImprovWifiConnected(const char *ssid, const char *password) {
+  strncpy(savedSsid, ssid, sizeof(savedSsid) - 1);
+  strncpy(savedPassword, password, sizeof(savedPassword) - 1);
+  prefs.putString("ssid", savedSsid);
+  prefs.putString("pass", savedPassword);
+  Serial.println("Improv: WiFi conectado, credenciales guardadas.");
+  showLines("WiFi OK", WiFi.localIP().toString().c_str());
+  startConfigServer();
+}
+
+void onImprovWifiError(ImprovTypes::Error err) {
+  Serial.print("Improv error: ");
+  Serial.println((int)err);
+}
+
+// ---------- Captive portal (fallback setup path, phone-based) ----------
+
 void runSetupPortal() {
   showLines("SETUP MODE", SETUP_AP_NAME);
 
@@ -170,19 +258,61 @@ void runSetupPortal() {
 
   strncpy(bridgeUrl, bridgeParam.getValue(), sizeof(bridgeUrl) - 1);
   prefs.putString("bridge", bridgeUrl);
+  // WiFiManager persists WiFi credentials itself via the ESP32's own
+  // WiFi.begin() NVS cache, so a plain WiFi.begin() with no args
+  // reconnects next boot without us tracking ssid/password separately
+  // for this path.
 
   showLines("WiFi OK", WiFi.localIP().toString().c_str());
-  Serial.println("=== WiFi conectado ===");
-  Serial.print("SSID: ");
-  Serial.println(WiFi.SSID());
-  Serial.print("IP del ESP32: ");
-  Serial.println(WiFi.localIP().toString());
-  Serial.print("Gateway: ");
-  Serial.println(WiFi.gatewayIP().toString());
-  Serial.print("Bridge URL configurado: ");
-  Serial.println(bridgeUrl);
-  Serial.println("======================");
   delay(800);
+}
+
+// Fast path on every boot after the first: try Improv-saved credentials
+// directly, no USB or phone needed if they still work.
+bool tryReconnectSavedWifi() {
+  if (strlen(savedSsid) == 0) return false;
+  showLines("Conectando...", savedSsid);
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(savedSsid, savedPassword);
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < 10000) {
+    delay(250);
+  }
+  return WiFi.status() == WL_CONNECTED;
+}
+
+// First-time (or failed-reconnect) setup: offer Improv over USB for
+// IMPROV_WINDOW_MS; if nothing happens and WiFi never connects, fall back
+// to the phone-based captive portal so the device stays configurable even
+// away from a computer.
+void runFirstTimeSetup() {
+  showLines("SETUP MODE", "USB o WiFi...");
+  unsigned long start = millis();
+  while (millis() - start < IMPROV_WINDOW_MS) {
+    improvSerial.handleSerial();
+    if (configServerRunning) {
+      configServer.handleClient();
+      if (setupComplete) return; // done via Improv + onboard webpage
+    }
+    delay(10);
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    // Connected via Improv but the Bridge URL step wasn't finished yet --
+    // keep serving the config page a while longer instead of giving up.
+    unsigned long configStart = millis();
+    while (!setupComplete && millis() - configStart < CONFIG_SERVER_WINDOW_MS) {
+      improvSerial.handleSerial();
+      configServer.handleClient();
+      delay(10);
+    }
+    return;
+  }
+
+  // No Improv activity, no connection -- fall back to the captive portal.
+  while (WiFi.status() != WL_CONNECTED || strlen(bridgeUrl) == 0) {
+    runSetupPortal();
+  }
 }
 
 // Transient WiFi drops (router reboot, brief interference) should NOT
@@ -330,6 +460,24 @@ void draw() {
 
 void setup() {
   Serial.begin(115200);
+
+  // Improv must start responding as early as physically possible: ESP Web
+  // Tools probes for it right after the post-flash reset, with a short
+  // timeout, racing against the ESP32's own boot time. Everything else
+  // (LCD init, NVS/Preferences -- both take a real, variable amount of
+  // time, worse right after a fresh flash-erase) has to wait until AFTER
+  // this window, or the detection handshake gets missed entirely.
+  improvSerial.setDeviceInfo(ImprovTypes::ChipFamily::CF_ESP32, "ClaudeCodeMonitor",
+                              "1.0.0", "Claude Code Monitor",
+                              "http://{LOCAL_IPV4}/setup");
+  improvSerial.onImprovConnected(onImprovWifiConnected);
+  improvSerial.onImprovError(onImprovWifiError);
+  unsigned long improvEarlyStart = millis();
+  while (millis() - improvEarlyStart < 2500) {
+    improvSerial.handleSerial();
+    delay(5);
+  }
+
   pinMode(BUZZER_PIN, OUTPUT);
   digitalWrite(BUZZER_PIN, LOW);
 
@@ -340,11 +488,22 @@ void setup() {
   lcd->backlight();
 
   prefs.begin("claude-code-mon", false);
-  String saved = prefs.getString("bridge", "");
-  saved.toCharArray(bridgeUrl, sizeof(bridgeUrl));
+  String savedBridge = prefs.getString("bridge", "");
+  savedBridge.toCharArray(bridgeUrl, sizeof(bridgeUrl));
+  String s1 = prefs.getString("ssid", "");
+  s1.toCharArray(savedSsid, sizeof(savedSsid));
+  String s2 = prefs.getString("pass", "");
+  s2.toCharArray(savedPassword, sizeof(savedPassword));
 
-  while (WiFi.status() != WL_CONNECTED || strlen(bridgeUrl) == 0) {
-    runSetupPortal();
+  bool connected = tryReconnectSavedWifi();
+  if (!connected) {
+    runFirstTimeSetup();
+  }
+
+  if (strlen(bridgeUrl) == 0) {
+    // Connected but never got a Bridge URL (e.g. config page closed early)
+    // -- keep it reachable so it can be finished later without a reflash.
+    startConfigServer();
   }
 
   showLines("CLAUDE CODE", "conectando...");
@@ -357,6 +516,9 @@ void loop() {
   static unsigned long lastPoll = 0;
   unsigned long now = millis();
 
+  improvSerial.handleSerial();
+  if (configServerRunning) configServer.handleClient();
+
   ensureWifi();
 
   if (now - lastPoll >= POLL_INTERVAL_MS) {
@@ -365,5 +527,5 @@ void loop() {
     draw();
   }
 
-  delay(50);
+  delay(20);
 }

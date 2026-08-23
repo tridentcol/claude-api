@@ -1,10 +1,11 @@
 {
   "name": "Claude Code Monitor (LCD 16x2)",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "new_install_prompt_erase": true,
   "builds": [
     {
       "chipFamily": "ESP32",
+      "improv": true,
       "parts": [
         { "path": "/firmware/claude-code-monitor-lcd.bin", "offset": 0 }
       ]

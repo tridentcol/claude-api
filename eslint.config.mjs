@@ -12,6 +12,9 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Standalone CommonJS scripts for the Claude Code plugin -- run
+    // directly with `node`, not part of the Next.js app's module system.
+    "claude-code-monitor-plugin/**",
   ]),
 ]);
 
