@@ -129,7 +129,7 @@ static const unsigned long CONFIG_SERVER_WINDOW_MS = 300000;
 // build is available. The partition table already has two ~1.25MB OTA app
 // slots (app0/app1, confirmed by decoding the compiled partitions.bin) --
 // no repartition/full-erase needed for any already-flashed device.
-#define FIRMWARE_VERSION "1.3.4"
+#define FIRMWARE_VERSION "1.3.5"
 static const char *OTA_MANIFEST_URL =
     "https://claude-api-kappa.vercel.app/firmware/claude-code-monitor-lcd.manifest.json";
 static const char *OTA_BIN_URL =
@@ -248,20 +248,35 @@ char workingMelody[128] = "880:40";
 char readyMelody[128] = "659:90,0:30,880:90,0:30,1319:250";
 char questionMelody[128] = "880:80,0:50,659:80,0:50,880:80,0:50,659:80";
 
+// 0-100, customizable from /setup and the /flash wizard. There's no
+// physical volume control on this board (a 2-pin buzzer wired straight to
+// a GPIO, no amplifier/potentiometer) -- this instead scales the PWM duty
+// cycle ledcWriteTone() sets up for each note. ledcWriteTone() always
+// configures a 10-bit-resolution timer and sets duty to 0x1FF (511, ~50%
+// -- confirmed by reading esp32-hal-ledc.c directly, not assumed): 50%
+// duty is the loudest a square wave gets, so scaling duty down from there
+// (less time high per cycle, less average energy into the buzzer) is a
+// real hardware volume knob, not just a rhythm trick. Purely additive to
+// the pitch discovery above -- same mechanism (LEDC PWM), one more axis
+// of control.
+int buzzerVolume = 80;
+
 // Parses and plays one melody string in place -- no allocation, doesn't
 // mutate the source buffer (so the same char[] can be replayed and still
 // shown back correctly in the /setup form). Stops at the first token that
 // doesn't parse as "freq:duration" -- a malformed/partial value (e.g. a
 // user mid-edit) just plays whatever prefix is valid instead of erroring.
 void playMelody(const char *melody) {
+  uint32_t duty = (511UL * (uint32_t)constrain(buzzerVolume, 0, 100)) / 100;
   const char *p = melody;
   while (*p) {
     int freq = 0, dur = 0, consumed = 0;
     if (sscanf(p, "%d:%d%n", &freq, &dur, &consumed) != 2 || consumed == 0 || dur <= 0) break;
-    if (freq > 0) {
-      tone(BUZZER_PIN, freq);
+    if (freq > 0 && duty > 0) {
+      ledcWriteTone(BUZZER_PIN, freq);  // resets duty to ~50% (0x1FF)
+      ledcWrite(BUZZER_PIN, duty);      // ...immediately scaled to buzzerVolume
       delay(dur);
-      noTone(BUZZER_PIN);
+      ledcWrite(BUZZER_PIN, 0);
     } else {
       delay(dur);
     }
@@ -358,6 +373,15 @@ String configField(const char *name, const char *label, const char *value, const
          String(value) + "' placeholder='" + String(placeholder) + "'><br>";
 }
 
+// Same shape as configField() but a number input clamped to [0, 100] --
+// used only for buzzerVolume so far.
+String percentField(const char *name, const char *label, int value) {
+  return "<label style='font-size:13px;color:#aaa'>" + String(label) + "</label><br>" +
+         "<input type='number' min='0' max='100' name='" + String(name) +
+         "' style='width:100%;padding:10px;margin:8px 0;background:#111;color:#eee;"
+         "border:1px solid #333;border-radius:6px' value='" + String(value) + "'><br>";
+}
+
 void handleConfigRoot() {
   String html =
       "<!doctype html><html><head><meta name='viewport' "
@@ -386,6 +410,7 @@ void handleConfigRoot() {
       configField("workMel", "Trabajando", workingMelody, "880:40", 127) +
       configField("readyMel", "Listo", readyMelody, "659:90,0:30,880:90,0:30,1319:250", 127) +
       configField("qMel", "Esperando respuesta", questionMelody, "880:80,0:50,659:80,0:50,880:80,0:50,659:80", 127) +
+      percentField("volume", "Volumen (0-100 -- no hay potenciometro, esto escala el PWM)", buzzerVolume) +
       "<p style='color:#999;font-size:14px;margin-top:20px'>Nombres de herramientas "
       "(opcional, 16 caracteres):</p>" +
       configField("toolBash", "Bash", toolBashLabel, "BASH", 16) +
@@ -454,6 +479,10 @@ void handleConfigSave() {
   saveLabelField("workMel", "workMel", workingMelody, sizeof(workingMelody));
   saveLabelField("readyMel", "readyMel", readyMelody, sizeof(readyMelody));
   saveLabelField("qMel", "qMel", questionMelody, sizeof(questionMelody));
+  if (configServer.hasArg("volume")) {
+    buzzerVolume = constrain(configServer.arg("volume").toInt(), 0, 100);
+    prefs.putInt("volume", buzzerVolume);
+  }
   saveLabelField("toolBash", "toolBash", toolBashLabel, sizeof(toolBashLabel));
   saveLabelField("toolRead", "toolRead", toolReadLabel, sizeof(toolReadLabel));
   saveLabelField("toolWrite", "toolWrite", toolWriteLabel, sizeof(toolWriteLabel));
@@ -1013,8 +1042,11 @@ void setup() {
     delay(5);
   }
 
-  pinMode(BUZZER_PIN, OUTPUT);
-  digitalWrite(BUZZER_PIN, LOW);
+  // 10-bit resolution because ledcWriteTone() (used by playMelody() below)
+  // hardcodes 10-bit itself when it (re)configures the timer for each
+  // note's frequency -- matching it here avoids a pointless first
+  // reconfiguration on the very first note played.
+  ledcAttach(BUZZER_PIN, 1000, 10);
 
   // BOOT held low at reset -> reopen /setup after connecting, even with
   // saved WiFi + bridge. Checked once, this early, before anything slow --
@@ -1066,6 +1098,7 @@ void setup() {
   prefs.getString("workMel", workingMelody).toCharArray(workingMelody, sizeof(workingMelody));
   prefs.getString("readyMel", readyMelody).toCharArray(readyMelody, sizeof(readyMelody));
   prefs.getString("qMel", questionMelody).toCharArray(questionMelody, sizeof(questionMelody));
+  buzzerVolume = constrain(prefs.getInt("volume", buzzerVolume), 0, 100);
   prefs.getString("toolBash", toolBashLabel).toCharArray(toolBashLabel, sizeof(toolBashLabel));
   prefs.getString("toolRead", toolReadLabel).toCharArray(toolReadLabel, sizeof(toolReadLabel));
   prefs.getString("toolWrite", toolWriteLabel).toCharArray(toolWriteLabel, sizeof(toolWriteLabel));

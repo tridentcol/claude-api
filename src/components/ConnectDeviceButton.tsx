@@ -68,6 +68,7 @@ interface ScreenLabels {
   workingMelody: string;
   readyMelody: string;
   questionMelody: string;
+  buzzerVolume: string;
 }
 
 const DEFAULT_LABELS: ScreenLabels = {
@@ -89,6 +90,9 @@ const DEFAULT_LABELS: ScreenLabels = {
   workingMelody: "880:40",
   readyMelody: "659:90,0:30,880:90,0:30,1319:250",
   questionMelody: "880:80,0:50,659:80,0:50,880:80,0:50,659:80",
+  // No physical volume knob on this board -- the firmware scales the
+  // buzzer's PWM duty cycle instead. See playMelody()'s comment.
+  buzzerVolume: "80",
 };
 
 function sleep(ms: number): Promise<void> {
@@ -209,6 +213,7 @@ async function finishDeviceConfig(
   params.set("workMel", labels.workingMelody);
   params.set("readyMel", labels.readyMelody);
   params.set("qMel", labels.questionMelody);
+  params.set("volume", labels.buzzerVolume);
   params.set("toolBash", labels.toolBashLabel);
   params.set("toolRead", labels.toolReadLabel);
   params.set("toolWrite", labels.toolWriteLabel);
@@ -644,6 +649,19 @@ function EraseChoiceStep({
           onChange={(v) => setLabel("questionMelody", v)}
           maxLength={127}
         />
+        <div className="space-y-1">
+          <label className="block text-xs text-neutral-400">
+            Volumen (0-100 — no hay potenciómetro, esto escala el PWM)
+          </label>
+          <input
+            type="number"
+            min={0}
+            max={100}
+            value={labels.buzzerVolume}
+            onChange={(e) => setLabel("buzzerVolume", e.target.value)}
+            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
+          />
+        </div>
       </div>
 
       <div className="space-y-3 border-t border-neutral-800 pt-4">
