@@ -61,16 +61,14 @@ export default function Home() {
         </div>
 
         <div className="flex justify-center lg:justify-end">
-          <div className="w-full max-w-[340px] overflow-hidden rounded-2xl bg-neutral-100">
-            <Image
-              src="/images/claude-code-monitor-front.png"
-              alt="Claude Code Monitor"
-              width={1400}
-              height={1560}
-              className="h-auto w-full"
-              priority
-            />
-          </div>
+          <Image
+            src="/images/claude-code-monitor-front.png"
+            alt="Claude Code Monitor"
+            width={1400}
+            height={1560}
+            className="h-auto w-full max-w-[480px]"
+            priority
+          />
         </div>
       </section>
 
@@ -114,16 +112,14 @@ export default function Home() {
             </div>
           </div>
 
-          <div className="order-1 flex flex-col items-center gap-8 lg:order-2">
-            <div className="w-full max-w-[260px] overflow-hidden rounded-2xl bg-neutral-100">
-              <Image
-                src="/images/claude-code-monitor-angle.png"
-                alt="Claude Code Monitor, vista lateral"
-                width={1280}
-                height={1560}
-                className="h-auto w-full"
-              />
-            </div>
+          <div className="order-1 flex flex-col items-center gap-10 lg:order-2">
+            <Image
+              src="/images/claude-code-monitor-angle.png"
+              alt="Claude Code Monitor, vista lateral"
+              width={1280}
+              height={1560}
+              className="h-auto w-full max-w-[360px]"
+            />
             <TerminalDevicePreview />
           </div>
         </div>
