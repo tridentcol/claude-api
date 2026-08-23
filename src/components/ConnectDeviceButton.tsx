@@ -73,6 +73,28 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Confirmed live: a step here (esploader.after(), transport.disconnect()/
+// connect()) can hang indefinitely on this hardware instead of rejecting,
+// which would otherwise stall the whole reset-retry loop on attempt 1
+// forever -- RESET_LISTEN_TIMEOUT_MS only bounds the *listening* step, not
+// the reset itself. Every awaited step in the loop is wrapped in this so a
+// hang anywhere just fails that attempt and moves on to the next one.
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
 function describeError(err: unknown): string {
   if (err instanceof Error) return err.message;
   return "Ocurrió un error inesperado durante el flasheo.";
@@ -291,13 +313,13 @@ export default function ConnectDeviceButton() {
     for (let i = 0; i < RESET_ATTEMPTS.length; i++) {
       setPhase({ step: "resetting", attempt: i + 1, maxAttempts: RESET_ATTEMPTS.length });
       try {
-        await performResetAttempt(esploader, RESET_ATTEMPTS[i]);
-        await transport.disconnect();
-        await transport.connect(115200);
+        await withTimeout(performResetAttempt(esploader, RESET_ATTEMPTS[i]), 4000, "reset");
+        await withTimeout(transport.disconnect(), 3000, "disconnect");
+        await withTimeout(transport.connect(115200), 3000, "reconnect");
         await sleep(RESET_SETTLE_MS);
 
         let alive = false;
-        await transport.write(encodeGetCurrentStateCommand());
+        await withTimeout(transport.write(encodeGetCurrentStateCommand()), 3000, "write");
         await listenForImprov(transport, RESET_LISTEN_TIMEOUT_MS, (frame) => {
           if (frame.type === "state" || frame.type === "error") {
             alive = true;
