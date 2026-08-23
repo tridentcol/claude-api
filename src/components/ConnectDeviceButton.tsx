@@ -65,6 +65,9 @@ interface ScreenLabels {
   toolWriteLabel: string;
   toolEditLabel: string;
   toolAskLabel: string;
+  workingMelody: string;
+  readyMelody: string;
+  questionMelody: string;
 }
 
 const DEFAULT_LABELS: ScreenLabels = {
@@ -80,6 +83,12 @@ const DEFAULT_LABELS: ScreenLabels = {
   toolWriteLabel: "ESCRIBIENDO",
   toolEditLabel: "EDITANDO",
   toolAskLabel: "PREGUNTA",
+  // "freq:ms" pairs, comma-separated, freq 0 = silence -- see the
+  // firmware's playMelody() comment. Kept in sync with its compiled
+  // defaults (workingMelody/readyMelody/questionMelody) by hand.
+  workingMelody: "880:40",
+  readyMelody: "659:90,0:30,880:90,0:30,1319:250",
+  questionMelody: "880:80,0:50,659:80,0:50,880:80,0:50,659:80",
 };
 
 function sleep(ms: number): Promise<void> {
@@ -197,6 +206,9 @@ async function finishDeviceConfig(
   params.set("endLbl", labels.endedLabel);
   params.set("qLbl", labels.questionFallbackLabel);
   params.set("idleLbl", labels.idleLabel);
+  params.set("workMel", labels.workingMelody);
+  params.set("readyMel", labels.readyMelody);
+  params.set("qMel", labels.questionMelody);
   params.set("toolBash", labels.toolBashLabel);
   params.set("toolRead", labels.toolReadLabel);
   params.set("toolWrite", labels.toolWriteLabel);
@@ -605,6 +617,32 @@ function EraseChoiceStep({
           label="Sin sesión (solo si filtras por proyecto)"
           value={labels.idleLabel}
           onChange={(v) => setLabel("idleLabel", v)}
+        />
+      </div>
+
+      <div className="space-y-3 border-t border-neutral-800 pt-4">
+        <p className="text-sm text-neutral-400">
+          Sonidos — notas &quot;frecuencia:milisegundos&quot; separadas por coma, frecuencia 0 es
+          silencio. Ej: <code className="text-neutral-300">659:90,0:30,880:90</code>. Notas comunes (Hz):
+          A4=440 C5=523 E5=659 G5=784 A5=880 C6=1047 E6=1319 G6=1568.
+        </p>
+        <LabelInput
+          label="Trabajando"
+          value={labels.workingMelody}
+          onChange={(v) => setLabel("workingMelody", v)}
+          maxLength={127}
+        />
+        <LabelInput
+          label="Listo"
+          value={labels.readyMelody}
+          onChange={(v) => setLabel("readyMelody", v)}
+          maxLength={127}
+        />
+        <LabelInput
+          label="Esperando tu respuesta"
+          value={labels.questionMelody}
+          onChange={(v) => setLabel("questionMelody", v)}
+          maxLength={127}
         />
       </div>
 

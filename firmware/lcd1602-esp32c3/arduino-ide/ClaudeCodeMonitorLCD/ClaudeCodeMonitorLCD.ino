@@ -129,7 +129,7 @@ static const unsigned long CONFIG_SERVER_WINDOW_MS = 300000;
 // build is available. The partition table already has two ~1.25MB OTA app
 // slots (app0/app1, confirmed by decoding the compiled partitions.bin) --
 // no repartition/full-erase needed for any already-flashed device.
-#define FIRMWARE_VERSION "1.3.3"
+#define FIRMWARE_VERSION "1.3.4"
 static const char *OTA_MANIFEST_URL =
     "https://claude-api-kappa.vercel.app/firmware/claude-code-monitor-lcd.manifest.json";
 static const char *OTA_BIN_URL =
@@ -231,32 +231,55 @@ bool sharedPollOk = false;
 static unsigned long lastQuestionReminder = 0;
 
 // ---------- Sound design ----------
-// This is a 2-pin ACTIVE buzzer: it only takes on/off, there's no pitch or
-// tone control. Distinct RHYTHMS instead of distinct tones.
+// Confirmed live 2026-08-23 against actual hardware (a sweep from 220Hz to
+// 4000Hz via tone(), user listened and heard clearly distinct pitches) --
+// this buzzer DOES respond to drive frequency despite being sold/labeled
+// "active": tone()'s LEDC-PWM square wave on BUZZER_PIN changes the
+// audible tone, not just on/off timing. Melodies, not just rhythms.
+//
+// Each state's sound is a small note sequence, customizable from /setup
+// and the /flash wizard without a reflash -- same pattern as the LCD text
+// labels. Format: comma-separated "freq:durationMs" pairs, freq==0 is a
+// rest (silence for durationMs). E.g. "659:90,0:30,880:90" = E5 for 90ms,
+// 30ms of silence, A5 for 90ms. Common note frequencies (Hz), for anyone
+// hand-writing one: A4=440 C5=523 E5=659 G5=784 A5=880 C6=1047 E6=1319
+// G6=1568.
+char workingMelody[128] = "880:40";
+char readyMelody[128] = "659:90,0:30,880:90,0:30,1319:250";
+char questionMelody[128] = "880:80,0:50,659:80,0:50,880:80,0:50,659:80";
 
-void beepRaw(unsigned int ms) {
-  digitalWrite(BUZZER_PIN, HIGH);
-  delay(ms);
-  digitalWrite(BUZZER_PIN, LOW);
+// Parses and plays one melody string in place -- no allocation, doesn't
+// mutate the source buffer (so the same char[] can be replayed and still
+// shown back correctly in the /setup form). Stops at the first token that
+// doesn't parse as "freq:duration" -- a malformed/partial value (e.g. a
+// user mid-edit) just plays whatever prefix is valid instead of erroring.
+void playMelody(const char *melody) {
+  const char *p = melody;
+  while (*p) {
+    int freq = 0, dur = 0, consumed = 0;
+    if (sscanf(p, "%d:%d%n", &freq, &dur, &consumed) != 2 || consumed == 0 || dur <= 0) break;
+    if (freq > 0) {
+      tone(BUZZER_PIN, freq);
+      delay(dur);
+      noTone(BUZZER_PIN);
+    } else {
+      delay(dur);
+    }
+    p += consumed;
+    while (*p == ',') p++;
+  }
 }
 
 void soundWorking() {
-  beepRaw(35);
+  playMelody(workingMelody);
 }
 
 void soundReady() {
-  beepRaw(70);
-  delay(55);
-  beepRaw(70);
-  delay(55);
-  beepRaw(240);
+  playMelody(readyMelody);
 }
 
 void soundQuestion() {
-  for (int i = 0; i < 4; i++) {
-    beepRaw(55);
-    delay(65);
-  }
+  playMelody(questionMelody);
 }
 
 // Most "1602 I2C" backpacks ack at 0x27 (PCF8574) or 0x3F (PCF8574A).
@@ -358,6 +381,11 @@ void handleConfigRoot() {
       configField("endLbl", "Sesion terminada", endedLabel, "SESION TERMINADA", 16) +
       configField("qLbl", "Esperando respuesta (sin detalle)", questionFallbackLabel, "TE NECESITA", 16) +
       configField("idleLbl", "Sin sesion (con filtro de proyecto)", idleLabel, "SIN SESION", 16) +
+      "<p style='color:#999;font-size:14px;margin-top:20px'>Sonidos -- notas 'frecuencia:milisegundos' "
+      "separadas por coma, frecuencia 0 es silencio. Ej: 659:90,0:30,880:90</p>" +
+      configField("workMel", "Trabajando", workingMelody, "880:40", 127) +
+      configField("readyMel", "Listo", readyMelody, "659:90,0:30,880:90,0:30,1319:250", 127) +
+      configField("qMel", "Esperando respuesta", questionMelody, "880:80,0:50,659:80,0:50,880:80,0:50,659:80", 127) +
       "<p style='color:#999;font-size:14px;margin-top:20px'>Nombres de herramientas "
       "(opcional, 16 caracteres):</p>" +
       configField("toolBash", "Bash", toolBashLabel, "BASH", 16) +
@@ -423,6 +451,9 @@ void handleConfigSave() {
   saveLabelField("endLbl", "endLbl", endedLabel, sizeof(endedLabel));
   saveLabelField("qLbl", "qLbl", questionFallbackLabel, sizeof(questionFallbackLabel));
   saveLabelField("idleLbl", "idleLbl", idleLabel, sizeof(idleLabel));
+  saveLabelField("workMel", "workMel", workingMelody, sizeof(workingMelody));
+  saveLabelField("readyMel", "readyMel", readyMelody, sizeof(readyMelody));
+  saveLabelField("qMel", "qMel", questionMelody, sizeof(questionMelody));
   saveLabelField("toolBash", "toolBash", toolBashLabel, sizeof(toolBashLabel));
   saveLabelField("toolRead", "toolRead", toolReadLabel, sizeof(toolReadLabel));
   saveLabelField("toolWrite", "toolWrite", toolWriteLabel, sizeof(toolWriteLabel));
@@ -1032,6 +1063,9 @@ void setup() {
   prefs.getString("endLbl", endedLabel).toCharArray(endedLabel, sizeof(endedLabel));
   prefs.getString("qLbl", questionFallbackLabel).toCharArray(questionFallbackLabel, sizeof(questionFallbackLabel));
   prefs.getString("idleLbl", idleLabel).toCharArray(idleLabel, sizeof(idleLabel));
+  prefs.getString("workMel", workingMelody).toCharArray(workingMelody, sizeof(workingMelody));
+  prefs.getString("readyMel", readyMelody).toCharArray(readyMelody, sizeof(readyMelody));
+  prefs.getString("qMel", questionMelody).toCharArray(questionMelody, sizeof(questionMelody));
   prefs.getString("toolBash", toolBashLabel).toCharArray(toolBashLabel, sizeof(toolBashLabel));
   prefs.getString("toolRead", toolReadLabel).toCharArray(toolReadLabel, sizeof(toolReadLabel));
   prefs.getString("toolWrite", toolWriteLabel).toCharArray(toolWriteLabel, sizeof(toolWriteLabel));
