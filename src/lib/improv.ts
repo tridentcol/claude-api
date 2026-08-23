@@ -139,6 +139,12 @@ export function listenForImprov(
     transport
       .rawRead(
         (chunk) => {
+          console.log(
+            `[improv] rx ${chunk.length} bytes:`,
+            Array.from(chunk)
+              .map((b) => b.toString(16).padStart(2, "0"))
+              .join(" "),
+          );
           buffer = concatBytes(buffer, chunk);
           for (;;) {
             const result = tryParseImprovFrame(buffer);
@@ -153,7 +159,8 @@ export function listenForImprov(
         },
         () => done,
       )
-      .catch(() => {
+      .catch((err) => {
+        console.log("[improv] rawRead error:", err);
         clearTimeout(timer);
         finish();
       });

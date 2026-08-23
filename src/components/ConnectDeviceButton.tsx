@@ -321,18 +321,20 @@ export default function ConnectDeviceButton() {
         let alive = false;
         await withTimeout(transport.write(encodeGetCurrentStateCommand()), 3000, "write");
         await listenForImprov(transport, RESET_LISTEN_TIMEOUT_MS, (frame) => {
+          console.log("[flash] got improv frame", frame);
           if (frame.type === "state" || frame.type === "error") {
             alive = true;
             return true;
           }
           return false;
         });
+        console.log(`[flash] attempt ${i + 1} (${JSON.stringify(RESET_ATTEMPTS[i])}) alive=${alive}`);
         if (alive) {
           setPhase({ step: "wifi-form" });
           return;
         }
-      } catch {
-        // this reset variant didn't work -- fall through to the next one
+      } catch (err) {
+        console.log(`[flash] attempt ${i + 1} threw:`, err);
       }
     }
     setPhase({
