@@ -104,7 +104,7 @@ async function finishDeviceConfig(
   const candidates = ["http://localhost:4317/whoami", "http://localhost:3000/api/whoami"];
   let found: { ip: string; port: number } | null = null;
   for (const url of candidates) {
-    found = await probeWhoami(url, 1500);
+    found = await probeWhoami(url, 6000);
     if (found) break;
   }
   const bridgeUrl = found ? `http://${found.ip}:${found.port}` : null;
@@ -582,7 +582,7 @@ function AutoConfiguringStep() {
       <h2 className="text-lg font-semibold">Buscando el puente de datos…</h2>
       <p className="text-sm text-neutral-400">
         Revisando si el plugin o `npm run dev` ya están corriendo en esta Mac, para configurar el Bridge URL
-        solo.
+        solo. Si Chrome te pide permiso para acceder a la red local, acéptalo — puede tardar unos segundos.
       </p>
     </div>
   );
