@@ -118,8 +118,13 @@ async function scanNetworks(device: SerialPort): Promise<ScannedNetwork[]> {
   const found: ScannedNetwork[] = [];
   const seen = new Set<string>();
   try {
+    console.log("[flash] scanning for WiFi networks...");
     await writeToPort(device, encodeGetWifiNetworksCommand());
-    await listenForImprov(device, 5000, (frame) => {
+    // getAvailableWifiNetworks() calls the blocking WiFi.scanNetworks()
+    // before sending anything back -- a full channel scan commonly takes
+    // several seconds on its own, on top of however long the reset/reopen
+    // cycle already took, so this needs real margin.
+    await listenForImprov(device, 10000, (frame) => {
       if (frame.type !== "rpcResponse") return false;
       const ssid = frame.values[0];
       if (!ssid) return true; // end-of-scan marker
@@ -132,6 +137,7 @@ async function scanNetworks(device: SerialPort): Promise<ScannedNetwork[]> {
   } catch (err) {
     console.log("[flash] network scan failed:", err);
   }
+  console.log(`[flash] scan found ${found.length} network(s):`, found.map((n) => n.ssid));
   return found;
 }
 
