@@ -269,6 +269,17 @@ export default function ConnectDeviceButton() {
         },
       });
 
+      // esptool-js's own Transport (used internally by esploader for the
+      // SLIP-framed flashing protocol) can leave its reader in a state that
+      // conflicts with rawRead() when reused directly for Improv afterward
+      // -- confirmed live: "ReadableStreamDefaultReader constructor can
+      // only accept readable streams that are not yet locked to a reader".
+      // A fresh Transport wrapping the same already-open device sidesteps
+      // it entirely -- no new permission prompt, same underlying port.
+      const freshTransport = new Transport(esploader.transport.device, false);
+      esploader.transport = freshTransport;
+      session.transport = freshTransport;
+
       await reconnectAfterFlash(session);
     } catch (err) {
       setPhase({ step: "error", message: describeError(err) });
