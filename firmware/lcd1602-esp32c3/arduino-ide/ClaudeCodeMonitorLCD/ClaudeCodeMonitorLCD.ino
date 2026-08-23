@@ -594,6 +594,15 @@ void draw() {
 void setup() {
   Serial.begin(115200);
 
+  // Put the radio in a known state before anything can possibly touch it --
+  // GET_WIFI_NETWORKS (ImprovWiFiLibrary's getAvailableWifiNetworks(), via
+  // WiFi.scanNetworks()) can be requested this early, right after a fresh
+  // erase, before tryReconnectSavedWifi() would otherwise ever call
+  // WiFi.mode() itself (it returns immediately when savedSsid is empty).
+  // Cheap, non-blocking call -- doesn't meaningfully eat into the early
+  // Improv-response budget below.
+  WiFi.mode(WIFI_STA);
+
   // Improv must start responding as early as physically possible: ESP Web
   // Tools probes for it right after the post-flash reset, with a short
   // timeout, racing against the ESP32's own boot time. Everything else
