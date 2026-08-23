@@ -6,6 +6,7 @@ import {
   ImprovError,
   applyResetSequence,
   encodeGetCurrentStateCommand,
+  encodeGetWifiNetworksCommand,
   encodeWifiSettingsCommand,
   listenForImprov,
   reopenPort,
@@ -41,6 +42,11 @@ type FlashPhase =
 interface Session {
   esploader: ESPLoader;
   device: SerialPort;
+}
+
+interface ScannedNetwork {
+  ssid: string;
+  secure: boolean;
 }
 
 // Same defaults the firmware itself falls back to (see draw() /
@@ -100,6 +106,33 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): 
 function describeError(err: unknown): string {
   if (err instanceof Error) return err.message;
   return "Ocurrió un error inesperado durante el flasheo.";
+}
+
+// ImprovWiFiLibrary.cpp already implements the scan (getAvailableWifiNetworks(),
+// backed by WiFi.scanNetworks()) -- it just needed asking. Answers with one
+// rpcResponse frame per network, then a final frame with empty values as
+// the end-of-scan marker. Best-effort and short-timeout: an empty result
+// just means the manual "Nombre de la red" field is the only option, same
+// as before this existed.
+async function scanNetworks(device: SerialPort): Promise<ScannedNetwork[]> {
+  const found: ScannedNetwork[] = [];
+  const seen = new Set<string>();
+  try {
+    await writeToPort(device, encodeGetWifiNetworksCommand());
+    await listenForImprov(device, 5000, (frame) => {
+      if (frame.type !== "rpcResponse") return false;
+      const ssid = frame.values[0];
+      if (!ssid) return true; // end-of-scan marker
+      if (!seen.has(ssid)) {
+        seen.add(ssid);
+        found.push({ ssid, secure: frame.values[2] === "YES" });
+      }
+      return false; // keep listening -- more networks may follow
+    });
+  } catch (err) {
+    console.log("[flash] network scan failed:", err);
+  }
+  return found;
 }
 
 // Probes a local bridge server's /whoami (see claude-code-monitor-plugin/
@@ -220,10 +253,16 @@ export default function ConnectDeviceButton() {
   // submitWifi) -- a ref, not state, since nothing needs to re-render off it
   // in between.
   const labelsRef = useRef<ScreenLabels>(DEFAULT_LABELS);
+  // Populated by scanNetworks() right before the wifi-form phase renders --
+  // a ref rather than state for the same reason as labelsRef, and because
+  // it's written just before the setPhase() that makes WifiFormStep render
+  // for the first time, so the value is already current by then.
+  const networksRef = useRef<ScannedNetwork[]>([]);
 
   function closeAndReset() {
     sessionRef.current = null;
     labelsRef.current = DEFAULT_LABELS;
+    networksRef.current = [];
     setSsid("");
     setPassword("");
     setPhase({ step: "idle" });
@@ -342,6 +381,7 @@ export default function ConnectDeviceButton() {
         });
         console.log(`[flash] attempt ${i + 1} (${RESET_ATTEMPTS[i]}) alive=${alive}`);
         if (alive) {
+          networksRef.current = await scanNetworks(device);
           setPhase({ step: "wifi-form" });
           return;
         }
@@ -437,6 +477,7 @@ export default function ConnectDeviceButton() {
                 ssid={ssid}
                 password={password}
                 error={phase.error}
+                networks={networksRef.current}
                 onSsidChange={setSsid}
                 onPasswordChange={setPassword}
                 onSubmit={submitWifi}
@@ -590,6 +631,7 @@ function WifiFormStep({
   ssid,
   password,
   error,
+  networks,
   onSsidChange,
   onPasswordChange,
   onSubmit,
@@ -598,15 +640,36 @@ function WifiFormStep({
   ssid: string;
   password: string;
   error?: string;
+  networks: ScannedNetwork[];
   onSsidChange: (v: string) => void;
   onPasswordChange: (v: string) => void;
   onSubmit: (e: React.FormEvent) => void;
   onCancel: () => void;
 }) {
+  const OTHER = "__other__";
+  const matchesScanned = networks.some((n) => n.ssid === ssid);
+
   return (
     <form onSubmit={onSubmit} className="space-y-4">
       <h2 className="text-lg font-semibold">Configura el WiFi</h2>
       {error && <p className="text-sm text-red-400">{error}</p>}
+      {networks.length > 0 && (
+        <div className="space-y-2">
+          <label className="block text-xs text-neutral-400">Red detectada</label>
+          <select
+            value={matchesScanned ? ssid : OTHER}
+            onChange={(e) => onSsidChange(e.target.value === OTHER ? "" : e.target.value)}
+            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
+          >
+            {networks.map((n) => (
+              <option key={n.ssid} value={n.ssid}>
+                {n.ssid} {n.secure ? "🔒" : ""}
+              </option>
+            ))}
+            <option value={OTHER}>Otra red (escribir abajo)</option>
+          </select>
+        </div>
+      )}
       <div className="space-y-2">
         <label className="block text-xs text-neutral-400">Nombre de la red</label>
         <input

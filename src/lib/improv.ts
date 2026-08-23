@@ -22,6 +22,7 @@ const TYPE_RPC_RESPONSE = 0x04;
 
 const COMMAND_WIFI_SETTINGS = 0x01;
 const COMMAND_GET_CURRENT_STATE = 0x02;
+const COMMAND_GET_WIFI_NETWORKS = 0x04;
 
 export const ImprovState = {
   STOPPED: 0x00,
@@ -68,6 +69,14 @@ export function encodeWifiSettingsCommand(ssid: string, password: string): Uint8
 
 export function encodeGetCurrentStateCommand(): Uint8Array {
   return buildFrame(TYPE_RPC, [COMMAND_GET_CURRENT_STATE, 0]);
+}
+
+// ImprovWiFiLibrary.cpp's getAvailableWifiNetworks() answers this with one
+// TYPE_RPC_RESPONSE frame per network (values: [ssid, rssi, "YES"|"NO" for
+// secured]), then a final frame with empty values as the end-of-scan
+// marker -- already implemented library-side, just never asked for before.
+export function encodeGetWifiNetworksCommand(): Uint8Array {
+  return buildFrame(TYPE_RPC, [COMMAND_GET_WIFI_NETWORKS, 0]);
 }
 
 function decodeFramePayload(type: number, data: Bytes): ImprovFrame | null {
