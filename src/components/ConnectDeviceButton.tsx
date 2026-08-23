@@ -4,11 +4,14 @@ import { useRef, useState, useSyncExternalStore } from "react";
 import { ESPLoader, Transport } from "esptool-js";
 import {
   ImprovError,
+  applyResetSequence,
   encodeGetCurrentStateCommand,
   encodeWifiSettingsCommand,
   listenForImprov,
+  reopenPort,
+  writeToPort,
 } from "@/lib/improv";
-import { RESET_ATTEMPTS, performResetAttempt } from "@/lib/reset-attempts";
+import { RESET_ATTEMPTS } from "@/lib/reset-attempts";
 
 const MANIFEST_URL = "/firmware/claude-code-monitor-lcd.manifest.json";
 const RESET_LISTEN_TIMEOUT_MS = 3000;
@@ -36,8 +39,8 @@ type FlashPhase =
   | { step: "error"; message: string; canRetryResetOnly?: boolean };
 
 interface Session {
-  transport: Transport;
   esploader: ESPLoader;
+  device: SerialPort;
 }
 
 // Same defaults the firmware itself falls back to (see draw() /
@@ -73,11 +76,10 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// Confirmed live: a step here (esploader.after(), transport.disconnect()/
-// connect()) can hang indefinitely on this hardware instead of rejecting,
-// which would otherwise stall the whole reset-retry loop on attempt 1
-// forever -- RESET_LISTEN_TIMEOUT_MS only bounds the *listening* step, not
-// the reset itself. Every awaited step in the loop is wrapped in this so a
+// Belt-and-suspenders alongside the raw-SerialPort rewrite below (see
+// src/lib/improv.ts): a step here could in principle still hang instead of
+// rejecting, which would otherwise stall the whole reset-retry loop on one
+// attempt forever. Every awaited step in the loop is wrapped in this so a
 // hang anywhere just fails that attempt and moves on to the next one.
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -232,9 +234,8 @@ export default function ConnectDeviceButton() {
     } catch {
       return; // user cancelled the browser's port picker
     }
-    const transport = new Transport(port, false);
     const esploader = new ESPLoader({
-      transport,
+      transport: new Transport(port, false),
       baudrate: 115200,
       terminal: {
         clean: () => {},
@@ -242,7 +243,7 @@ export default function ConnectDeviceButton() {
         writeLine: (line: string) => console.log("[flash]", line),
       },
     });
-    sessionRef.current = { transport, esploader };
+    sessionRef.current = { esploader, device: port };
     setPhase({ step: "erase-choice" });
   }
 
@@ -291,17 +292,6 @@ export default function ConnectDeviceButton() {
         },
       });
 
-      // esptool-js's own Transport (used internally by esploader for the
-      // SLIP-framed flashing protocol) can leave its reader in a state that
-      // conflicts with rawRead() when reused directly for Improv afterward
-      // -- confirmed live: "ReadableStreamDefaultReader constructor can
-      // only accept readable streams that are not yet locked to a reader".
-      // A fresh Transport wrapping the same already-open device sidesteps
-      // it entirely -- no new permission prompt, same underlying port.
-      const freshTransport = new Transport(esploader.transport.device, false);
-      esploader.transport = freshTransport;
-      session.transport = freshTransport;
-
       await reconnectAfterFlash(session);
     } catch (err) {
       setPhase({ step: "error", message: describeError(err) });
@@ -309,18 +299,17 @@ export default function ConnectDeviceButton() {
   }
 
   async function reconnectAfterFlash(session: Session) {
-    const { transport, esploader } = session;
+    const { device } = session;
     for (let i = 0; i < RESET_ATTEMPTS.length; i++) {
       setPhase({ step: "resetting", attempt: i + 1, maxAttempts: RESET_ATTEMPTS.length });
       try {
-        await withTimeout(performResetAttempt(esploader, RESET_ATTEMPTS[i]), 4000, "reset");
-        await withTimeout(transport.disconnect(), 3000, "disconnect");
-        await withTimeout(transport.connect(115200), 3000, "reconnect");
+        await withTimeout(applyResetSequence(device, RESET_ATTEMPTS[i]), 4000, "reset");
+        await withTimeout(reopenPort(device, 115200), 4000, "reopen");
         await sleep(RESET_SETTLE_MS);
 
         let alive = false;
-        await withTimeout(transport.write(encodeGetCurrentStateCommand()), 3000, "write");
-        await listenForImprov(transport, RESET_LISTEN_TIMEOUT_MS, (frame) => {
+        await withTimeout(writeToPort(device, encodeGetCurrentStateCommand()), 3000, "write");
+        await listenForImprov(device, RESET_LISTEN_TIMEOUT_MS, (frame) => {
           console.log("[flash] got improv frame", frame);
           if (frame.type === "state" || frame.type === "error") {
             alive = true;
@@ -328,7 +317,7 @@ export default function ConnectDeviceButton() {
           }
           return false;
         });
-        console.log(`[flash] attempt ${i + 1} (${JSON.stringify(RESET_ATTEMPTS[i])}) alive=${alive}`);
+        console.log(`[flash] attempt ${i + 1} (${RESET_ATTEMPTS[i]}) alive=${alive}`);
         if (alive) {
           setPhase({ step: "wifi-form" });
           return;
@@ -349,14 +338,14 @@ export default function ConnectDeviceButton() {
     e.preventDefault();
     const session = sessionRef.current;
     if (!session) return;
-    const { transport } = session;
+    const { device } = session;
     setPhase({ step: "wifi-connecting" });
     try {
       let gotResponse = false;
       let errorMessage: string | null = null;
       let deviceUrl: string | null = null;
-      await transport.write(encodeWifiSettingsCommand(ssid, password));
-      await listenForImprov(transport, WIFI_CONNECT_TIMEOUT_MS, (frame) => {
+      await writeToPort(device, encodeWifiSettingsCommand(ssid, password));
+      await listenForImprov(device, WIFI_CONNECT_TIMEOUT_MS, (frame) => {
         if (frame.type === "error" && frame.error !== ImprovError.NONE) {
           gotResponse = true;
           errorMessage = describeImprovError(frame.error);

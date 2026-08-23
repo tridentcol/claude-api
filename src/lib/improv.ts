@@ -4,7 +4,13 @@
 // (ImprovTypes.h) and the official `improv-wifi-serial-sdk`. Deliberately
 // not the third-party `improv-wifi-serial-sdk` npm package, since that's
 // built around its own web component rather than standalone use.
-import type { Transport } from "esptool-js";
+//
+// Talks to the raw `SerialPort` directly (not esptool-js's `Transport`)
+// for everything below -- confirmed live that reusing Transport across
+// repeated reset/reconnect/listen cycles (not its intended one-shot
+// connect-flash-reset usage) leaves it in states where disconnect() hangs
+// indefinitely. The plain Web Serial API is a small, well-specified
+// surface that's easy to reason fully about instead.
 
 const IMPROV_MAGIC = [0x49, 0x4d, 0x50, 0x52, 0x4f, 0x56]; // "IMPROV"
 const IMPROV_VERSION = 1;
@@ -117,52 +123,109 @@ function concatBytes(a: Bytes, b: Bytes): Bytes {
   return out;
 }
 
-// Reads raw bytes off `transport` until `onFrame` returns true for some
-// parsed frame, or `timeoutMs` elapses. A timeout resolves (not rejects) --
+// Closes `device` if it's currently open (ignoring errors -- it may already
+// be closed, or mid-close), then opens it fresh at `baudRate`. Always going
+// through a real close()+open() cycle (rather than trying to detect and
+// skip it) keeps this one code path that's easy to reason about, instead
+// of divergent behavior depending on prior state.
+export async function reopenPort(device: SerialPort, baudRate: number): Promise<void> {
+  if (device.readable || device.writable) {
+    try {
+      await device.close();
+    } catch (err) {
+      console.log("[improv] close() before reopen failed (continuing):", err);
+    }
+  }
+  await device.open({ baudRate });
+}
+
+export async function writeToPort(device: SerialPort, data: Uint8Array): Promise<void> {
+  if (!device.writable) throw new Error("port not open for writing");
+  const writer = device.writable.getWriter();
+  try {
+    await writer.write(data);
+  } finally {
+    writer.releaseLock();
+  }
+}
+
+// D/R/W step sequence, same mini-language esptool-js's CustomReset uses
+// (see reset.d.ts): D=setDTR, R=setRTS, W=wait(ms). Driven directly via the
+// Web Serial API's setSignals() instead of esptool-js's Transport.
+export async function applyResetSequence(device: SerialPort, sequence: string): Promise<void> {
+  for (const step of sequence.split("|")) {
+    const code = step[0];
+    const arg = step.slice(1);
+    if (code === "W") {
+      await new Promise((resolve) => setTimeout(resolve, Number(arg)));
+    } else if (code === "D") {
+      await device.setSignals({ dataTerminalReady: arg === "1" });
+    } else if (code === "R") {
+      await device.setSignals({ requestToSend: arg === "1" });
+    }
+  }
+}
+
+// Reads raw bytes off `device` until `onFrame` returns true for some parsed
+// frame, or `timeoutMs` elapses. A timeout resolves (not rejects) --
 // callers check whether they got what they needed via `onFrame`'s side
-// effects. Relies on Transport.disconnect() being able to cancel a pending
-// rawRead(), which is documented behavior (see webserial.d.ts).
+// effects. Owns the reader for its entire lifetime: always cancels it on
+// the way out (aborting a still-pending read()) and releases the lock in a
+// `finally`, so the port is guaranteed usable again by the time this
+// resolves -- no reliance on a wrapper library to do that cleanup.
 export function listenForImprov(
-  transport: Transport,
+  device: SerialPort,
   timeoutMs: number,
   onFrame: (frame: ImprovFrame) => boolean,
 ): Promise<void> {
   return new Promise((resolve) => {
+    if (!device.readable) {
+      resolve();
+      return;
+    }
     let done = false;
     let buffer: Bytes = new Uint8Array(0);
-    const finish = () => {
-      if (done) return;
+    const reader = device.readable.getReader();
+    const timer = setTimeout(() => {
       done = true;
-      resolve();
-    };
-    const timer = setTimeout(finish, timeoutMs);
-    transport
-      .rawRead(
-        (chunk) => {
+      reader.cancel().catch(() => {});
+    }, timeoutMs);
+
+    (async () => {
+      try {
+        for (;;) {
+          const { value, done: streamDone } = await reader.read();
+          if (streamDone || done) break;
+          if (!value || value.length === 0) continue;
           console.log(
-            `[improv] rx ${chunk.length} bytes:`,
-            Array.from(chunk)
+            `[improv] rx ${value.length} bytes:`,
+            Array.from(value)
               .map((b) => b.toString(16).padStart(2, "0"))
               .join(" "),
           );
-          buffer = concatBytes(buffer, chunk);
+          buffer = concatBytes(buffer, value);
           for (;;) {
             const result = tryParseImprovFrame(buffer);
             if (!result) break;
             buffer = buffer.slice(result.consumed);
             if (onFrame(result.frame)) {
-              clearTimeout(timer);
-              finish();
-              return;
+              done = true;
+              break;
             }
           }
-        },
-        () => done,
-      )
-      .catch((err) => {
-        console.log("[improv] rawRead error:", err);
+          if (done) break;
+        }
+      } catch (err) {
+        console.log("[improv] read error:", err);
+      } finally {
         clearTimeout(timer);
-        finish();
-      });
+        try {
+          reader.releaseLock();
+        } catch (err) {
+          console.log("[improv] releaseLock failed:", err);
+        }
+        resolve();
+      }
+    })();
   });
 }
