@@ -1,3 +1,4 @@
+import Image from "next/image";
 import Link from "next/link";
 import ConnectDeviceButton from "@/components/ConnectDeviceButton";
 import TerminalDevicePreview from "@/components/TerminalDevicePreview";
@@ -60,7 +61,16 @@ export default function Home() {
         </div>
 
         <div className="flex justify-center lg:justify-end">
-          <TerminalDevicePreview />
+          <div className="w-full max-w-[340px] overflow-hidden rounded-2xl bg-neutral-100">
+            <Image
+              src="/images/claude-code-monitor-front.png"
+              alt="Claude Code Monitor"
+              width={1400}
+              height={1560}
+              className="h-auto w-full"
+              priority
+            />
+          </div>
         </div>
       </section>
 
@@ -86,20 +96,35 @@ export default function Home() {
 
       {/* What it shows */}
       <section className="border-t border-neutral-900 px-6 py-20 sm:px-10">
-        <div className="mx-auto max-w-6xl">
-          <h2 className="text-3xl text-neutral-50" style={{ fontFamily: "var(--font-terminal)" }}>
-            Qué muestra
-          </h2>
-          <p className="mt-3 max-w-lg text-sm leading-relaxed text-neutral-400">
-            Tres estados, cada uno con su propio patrón de sonido en el buzzer integrado.
-          </p>
-          <div className="mt-10 grid grid-cols-1 gap-8 sm:grid-cols-3">
-            {STATES.map(([title, body]) => (
-              <div key={title} className="border-l border-neutral-800 pl-5">
-                <h3 className="text-base font-semibold text-neutral-100">{title}</h3>
-                <p className="mt-1 text-sm leading-relaxed text-neutral-400">{body}</p>
-              </div>
-            ))}
+        <div className="mx-auto grid max-w-6xl grid-cols-1 items-center gap-14 lg:grid-cols-[1fr_1fr]">
+          <div className="order-2 lg:order-1">
+            <h2 className="text-3xl text-neutral-50" style={{ fontFamily: "var(--font-terminal)" }}>
+              Qué muestra
+            </h2>
+            <p className="mt-3 max-w-lg text-sm leading-relaxed text-neutral-400">
+              Tres estados, cada uno con su propio patrón de sonido en el buzzer integrado.
+            </p>
+            <div className="mt-10 space-y-8">
+              {STATES.map(([title, body]) => (
+                <div key={title} className="border-l border-neutral-800 pl-5">
+                  <h3 className="text-base font-semibold text-neutral-100">{title}</h3>
+                  <p className="mt-1 text-sm leading-relaxed text-neutral-400">{body}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="order-1 flex flex-col items-center gap-8 lg:order-2">
+            <div className="w-full max-w-[260px] overflow-hidden rounded-2xl bg-neutral-100">
+              <Image
+                src="/images/claude-code-monitor-angle.png"
+                alt="Claude Code Monitor, vista lateral"
+                width={1280}
+                height={1560}
+                className="h-auto w-full"
+              />
+            </div>
+            <TerminalDevicePreview />
           </div>
         </div>
       </section>
