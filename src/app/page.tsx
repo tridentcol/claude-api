@@ -173,6 +173,10 @@ export default function Home() {
             </Link>
             .
           </p>
+          <p className="mt-2 text-xs text-neutral-600">
+            ¿Cambiaste de red o de Mac? Mantén presionado el botón BOOT del dispositivo al
+            reiniciarlo para reabrir su página de configuración y actualizar la dirección.
+          </p>
         </div>
       </section>
 
