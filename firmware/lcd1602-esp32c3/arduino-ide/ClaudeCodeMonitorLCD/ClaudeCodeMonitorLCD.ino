@@ -96,8 +96,16 @@ static const unsigned long QUESTION_REMINDER_MS = 20000;
 static const unsigned long WIFI_RECONNECT_GRACE_MS = 30000;
 static const char *SETUP_AP_NAME = "ClaudeCodeMonitor-Setup";
 // First-time setup only: how long to wait for Improv (browser-over-USB)
-// activity before falling back to the phone-based captive portal.
-static const unsigned long IMPROV_WINDOW_MS = 45000;
+// activity before falling back to the phone-based captive portal. Was
+// 45s -- confirmed live that's not enough: the browser's own reset-retry
+// loop (cycling through several reset waveforms, since this board's
+// auto-reset circuit isn't reliably one-shot) plus normal human time
+// filling in the WiFi form can both easily eat past 45s combined, at
+// which point the device gives up on USB entirely and starts its own
+// ClaudeCodeMonitor-Setup AP mid-flow -- WiFiManager's blocking portal
+// loop doesn't service Improv, so any WIFI_SETTINGS sent after that never
+// arrives. 5 minutes matches CONFIG_SERVER_WINDOW_MS below.
+static const unsigned long IMPROV_WINDOW_MS = 300000;
 // How long the onboard /setup config page stays reachable waiting for the
 // Bridge URL to be submitted, once WiFi connects via Improv.
 static const unsigned long CONFIG_SERVER_WINDOW_MS = 300000;
