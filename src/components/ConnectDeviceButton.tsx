@@ -292,6 +292,21 @@ export default function ConnectDeviceButton() {
         },
       });
 
+      // esploader's own Transport (used internally for the SLIP-framed
+      // flashing protocol) keeps a persistent reader locked on
+      // device.readable for its whole lifetime, released only via its own
+      // disconnect() -- confirmed live: our raw device.close() otherwise
+      // fails with "Cannot cancel a locked stream" on the very first
+      // post-flash attempt, every time. This is the ORIGINAL, properly
+      // connect()-ed transport (not a wrapper skipping that setup, which is
+      // what hung before) so its disconnect() should behave normally; still
+      // timed out and best-effort in case it doesn't.
+      try {
+        await withTimeout(esploader.transport.disconnect(), 5000, "post-flash disconnect");
+      } catch (err) {
+        console.log("[flash] post-flash disconnect issue (continuing):", err);
+      }
+
       await reconnectAfterFlash(session);
     } catch (err) {
       setPhase({ step: "error", message: describeError(err) });
