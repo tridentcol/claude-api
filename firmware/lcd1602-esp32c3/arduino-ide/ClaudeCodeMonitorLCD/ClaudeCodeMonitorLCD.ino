@@ -27,6 +27,12 @@
 //    computer, or credentials were erased), it opens its own WiFi network
 //    named ClaudeCodeMonitor-Setup — connect from a phone, same as before.
 //
+// Once WiFi + Bridge URL are both saved, /setup no longer runs on its own
+// (nothing left to configure on a normal boot). To go back in -- e.g. to
+// change the Bridge URL -- hold the ESP32's BOOT button while it powers up
+// or resets; it reconnects to saved WiFi as usual but also reopens /setup,
+// and shows its IP on the LCD for a couple seconds.
+//
 // Row 0: current project (or model, if no project yet) + connectivity dot
 //        (* = last poll OK, x = failed).
 // Row 1: depends on state — the tool currently running, "LISTO" + context
@@ -71,6 +77,11 @@
 #define LCD_SDA 21
 #define LCD_SCL 22
 #define BUZZER_PIN 13
+// Standard ESP32 DevKit BOOT button. Held during reset/power-up, it forces
+// the onboard /setup page open even when WiFi + Bridge URL are already
+// saved -- the only way back into that page once initial setup is done
+// (see "Robustness notes" below).
+#define BOOT_BUTTON_PIN 0
 
 // Set to 0 to silence the per-poll "GET ... -> codigo HTTP: ..." line for
 // quiet long-term operation. WiFi/setup events still print either way.
@@ -114,6 +125,7 @@ bool lastPollOk = false;
 
 bool configServerRunning = false;
 bool setupComplete = false;
+bool forceSetup = false;
 
 // While status stays "question", nudge again periodically instead of
 // beeping once and going silent -- a single beep is easy to miss if
@@ -481,6 +493,12 @@ void setup() {
   pinMode(BUZZER_PIN, OUTPUT);
   digitalWrite(BUZZER_PIN, LOW);
 
+  // BOOT held low at reset -> reopen /setup after connecting, even with
+  // saved WiFi + bridge. Checked once, this early, before anything slow.
+  pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
+  delay(20);
+  forceSetup = (digitalRead(BOOT_BUTTON_PIN) == LOW);
+
   Wire.begin(LCD_SDA, LCD_SCL);
   uint8_t addr = detectLcdAddress();
   lcd = new LiquidCrystal_I2C(addr, 16, 2);
@@ -498,6 +516,10 @@ void setup() {
   bool connected = tryReconnectSavedWifi();
   if (!connected) {
     runFirstTimeSetup();
+  } else if (forceSetup) {
+    startConfigServer();
+    showLines("RECONFIGURAR", WiFi.localIP().toString().c_str());
+    delay(2500);
   }
 
   if (strlen(bridgeUrl) == 0) {
