@@ -114,7 +114,10 @@ export default function FlashPage() {
             <p className="mt-1">
               Si el dispositivo no logra conectarse por USB en el primer minuto, abre su propia red
               WiFi (<code>ClaudeCodeMonitor-Setup</code>) como respaldo — conéctate desde un
-              celular para configurarlo igual que antes.
+              celular para configurarlo igual que antes. Importante: no mantengas el botón{" "}
+              <strong>BOOT</strong> presionado mientras conectas el cable — eso lo manda a modo de
+              flasheo y el firmware nunca arranca. Conecta el cable primero, y recién cuando ya
+              esté conectado, presiona y mantén BOOT unos 3 segundos.
             </p>
           </div>
           <div>
@@ -122,11 +125,14 @@ export default function FlashPage() {
             <p className="mt-1">
               Una vez configurado, su página de setup ya no está disponible por defecto. Para
               volver a abrirla — por ejemplo si cambia de red, de Mac, del puerto 3000 al 4317
-              del plugin, o quiere editar los mensajes de la pantalla — mantén presionado el botón{" "}
-              <strong>BOOT</strong> mientras reinicias el dispositivo. Se reconecta al WiFi
-              guardado y reabre su página de configuración, mostrando en el LCD una dirección
-              del tipo <code>buzzy-xxxx.local</code> — ábrela directo en el navegador (en Windows
-              hace falta tener Bonjour instalado; en Mac funciona sin nada extra).
+              del plugin, o quiere editar los mensajes de la pantalla — conecte el cable USB
+              primero (sin tocar ningún botón) y, apenas quede conectado, presione y mantenga el
+              botón <strong>BOOT</strong> unos 3 segundos. (No lo mantenga presionado mientras
+              conecta el cable — eso fuerza modo de flasheo y el firmware nunca arranca.) Se
+              reconecta al WiFi guardado y reabre su página de configuración, mostrando en el LCD
+              una dirección del tipo <code>buzzy-xxxx.local</code> — ábrala directo en el
+              navegador (en Windows hace falta tener Bonjour instalado; en Mac funciona sin nada
+              extra).
             </p>
           </div>
           <div>
