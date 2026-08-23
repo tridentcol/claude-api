@@ -53,11 +53,13 @@ interface ScannedNetwork {
 // ClaudeCodeMonitorLCD.ino) -- shown pre-filled so accepting them as-is is a
 // no-op, not a special "skip" path.
 interface ScreenLabels {
+  watchProject: string;
   workingLabel: string;
   readyLabel: string;
   compactingLabel: string;
   endedLabel: string;
   questionFallbackLabel: string;
+  idleLabel: string;
   toolBashLabel: string;
   toolReadLabel: string;
   toolWriteLabel: string;
@@ -66,11 +68,13 @@ interface ScreenLabels {
 }
 
 const DEFAULT_LABELS: ScreenLabels = {
+  watchProject: "",
   workingLabel: "TRABAJANDO",
   readyLabel: "LISTO",
   compactingLabel: "COMPACTANDO...",
   endedLabel: "SESION TERMINADA",
   questionFallbackLabel: "TE NECESITA",
+  idleLabel: "SIN SESION",
   toolBashLabel: "BASH",
   toolReadLabel: "LEYENDO",
   toolWriteLabel: "ESCRIBIENDO",
@@ -186,11 +190,13 @@ async function finishDeviceConfig(
 
   const params = new URLSearchParams();
   if (bridgeUrl) params.set("bridge", bridgeUrl);
+  params.set("project", labels.watchProject);
   params.set("workLbl", labels.workingLabel);
   params.set("readyLbl", labels.readyLabel);
   params.set("compLbl", labels.compactingLabel);
   params.set("endLbl", labels.endedLabel);
   params.set("qLbl", labels.questionFallbackLabel);
+  params.set("idleLbl", labels.idleLabel);
   params.set("toolBash", labels.toolBashLabel);
   params.set("toolRead", labels.toolReadLabel);
   params.set("toolWrite", labels.toolWriteLabel);
@@ -514,17 +520,19 @@ function LabelInput({
   label,
   value,
   onChange,
+  maxLength = 16,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
+  maxLength?: number;
 }) {
   return (
     <div className="space-y-1">
       <label className="block text-xs text-neutral-400">{label}</label>
       <input
         type="text"
-        maxLength={16}
+        maxLength={maxLength}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
@@ -568,6 +576,19 @@ function EraseChoiceStep({
 
       <div className="space-y-3 border-t border-neutral-800 pt-4">
         <p className="text-sm text-neutral-400">
+          Solo si vas a correr varias sesiones de Claude Code a la vez en ese Mac — deja vacío para mostrar
+          la más reciente, como siempre.
+        </p>
+        <LabelInput
+          label="Proyecto a monitorear (opcional)"
+          value={labels.watchProject}
+          onChange={(v) => setLabel("watchProject", v)}
+          maxLength={63}
+        />
+      </div>
+
+      <div className="space-y-3 border-t border-neutral-800 pt-4">
+        <p className="text-sm text-neutral-400">
           Qué muestra la fila de abajo del LCD en cada estado — déjalo así si prefieres lo de siempre (máx.
           16 caracteres). Se guarda apenas conecte al WiFi, sin pasos extra.
         </p>
@@ -579,6 +600,11 @@ function EraseChoiceStep({
           label="Esperando tu respuesta (sin detalle)"
           value={labels.questionFallbackLabel}
           onChange={(v) => setLabel("questionFallbackLabel", v)}
+        />
+        <LabelInput
+          label="Sin sesión (solo si filtras por proyecto)"
+          value={labels.idleLabel}
+          onChange={(v) => setLabel("idleLabel", v)}
         />
       </div>
 

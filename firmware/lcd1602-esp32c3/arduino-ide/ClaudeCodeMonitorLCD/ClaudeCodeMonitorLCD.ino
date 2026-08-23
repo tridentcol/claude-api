@@ -70,6 +70,7 @@
 
 #include <ArduinoJson.h>
 #include <ESPmDNS.h>
+#include <ctype.h>
 #include <HTTPClient.h>
 #include <ImprovWiFiLibrary.h>
 #include <LiquidCrystal_I2C.h>
@@ -128,7 +129,7 @@ static const unsigned long CONFIG_SERVER_WINDOW_MS = 300000;
 // build is available. The partition table already has two ~1.25MB OTA app
 // slots (app0/app1, confirmed by decoding the compiled partitions.bin) --
 // no repartition/full-erase needed for any already-flashed device.
-#define FIRMWARE_VERSION "1.3.2"
+#define FIRMWARE_VERSION "1.3.3"
 static const char *OTA_MANIFEST_URL =
     "https://claude-api-kappa.vercel.app/firmware/claude-code-monitor-lcd.manifest.json";
 static const char *OTA_BIN_URL =
@@ -149,6 +150,13 @@ TaskHandle_t pollTaskHandle = nullptr;
 char bridgeUrl[128] = "";
 char savedSsid[64] = "";
 char savedPassword[64] = "";
+// Optional: which project's session this device should show, sent as
+// ?project=<name> on every poll. Empty (the default) keeps the old
+// behavior -- whichever Claude Code session posted to the bridge most
+// recently -- which is all a single-session setup ever needs. Only
+// matters if the bridge sees more than one concurrent session; see
+// bridge-server.js / hook/route.ts's sessions map.
+char watchProject[64] = "";
 
 // Row-1 labels for each status, customizable from the onboard /setup page
 // (or from /flash's browser wizard, which POSTs the same fields to /save)
@@ -165,6 +173,9 @@ char endedLabel[17] = "SESION TERMINADA";
 // src/app/api/hook/route.ts and the plugin's bridge-server.js -- moved here
 // so there's one customizable place for it instead of two hardcoded ones).
 char questionFallbackLabel[17] = "TE NECESITA";
+// Shown when watchProject is set but the bridge has no session matching
+// it right now (status:"idle" from the bridge -- see watchProject above).
+char idleLabel[17] = "SIN SESION";
 
 // Re-labels the tool name reported by Claude Code's hooks (currentTool,
 // straight from PreToolUse -- e.g. "Bash", "AskUserQuestion") to something
@@ -335,6 +346,10 @@ void handleConfigRoot() {
       "<p style='color:#999;font-size:14px'>WiFi conectado. Un ultimo dato:</p>"
       "<form method='POST' action='/save'>" +
       configField("bridge", "Bridge URL (IP local de tu Mac)", bridgeUrl, "http://192.168.1.50:4317", 127) +
+      "<p style='color:#999;font-size:14px;margin-top:20px'>Solo si corres varias "
+      "sesiones de Claude Code a la vez en ese Mac -- deja vacio para mostrar la "
+      "mas reciente, como antes:</p>" +
+      configField("project", "Proyecto a monitorear (opcional)", watchProject, "mi-repo", 63) +
       "<p style='color:#999;font-size:14px;margin-top:20px'>Mensajes de la pantalla "
       "(opcional, 16 caracteres):</p>" +
       configField("workLbl", "Trabajando (sin herramienta activa)", workingLabel, "TRABAJANDO", 16) +
@@ -342,6 +357,7 @@ void handleConfigRoot() {
       configField("compLbl", "Compactando", compactingLabel, "COMPACTANDO...", 16) +
       configField("endLbl", "Sesion terminada", endedLabel, "SESION TERMINADA", 16) +
       configField("qLbl", "Esperando respuesta (sin detalle)", questionFallbackLabel, "TE NECESITA", 16) +
+      configField("idleLbl", "Sin sesion (con filtro de proyecto)", idleLabel, "SIN SESION", 16) +
       "<p style='color:#999;font-size:14px;margin-top:20px'>Nombres de herramientas "
       "(opcional, 16 caracteres):</p>" +
       configField("toolBash", "Bash", toolBashLabel, "BASH", 16) +
@@ -394,11 +410,19 @@ void handleConfigSave() {
     strncpy(bridgeUrl, configServer.arg("bridge").c_str(), sizeof(bridgeUrl) - 1);
     prefs.putString("bridge", bridgeUrl);
   }
+  // hasArg only (not saveLabelField's "non-empty" gate) -- an empty value
+  // here is meaningful: it means "go back to watching the most recent
+  // session", so it has to be possible to actually save it as empty.
+  if (configServer.hasArg("project")) {
+    strncpy(watchProject, configServer.arg("project").c_str(), sizeof(watchProject) - 1);
+    prefs.putString("project", watchProject);
+  }
   saveLabelField("workLbl", "workLbl", workingLabel, sizeof(workingLabel));
   saveLabelField("readyLbl", "readyLbl", readyLabel, sizeof(readyLabel));
   saveLabelField("compLbl", "compLbl", compactingLabel, sizeof(compactingLabel));
   saveLabelField("endLbl", "endLbl", endedLabel, sizeof(endedLabel));
   saveLabelField("qLbl", "qLbl", questionFallbackLabel, sizeof(questionFallbackLabel));
+  saveLabelField("idleLbl", "idleLbl", idleLabel, sizeof(idleLabel));
   saveLabelField("toolBash", "toolBash", toolBashLabel, sizeof(toolBashLabel));
   saveLabelField("toolRead", "toolRead", toolReadLabel, sizeof(toolReadLabel));
   saveLabelField("toolWrite", "toolWrite", toolWriteLabel, sizeof(toolWriteLabel));
@@ -583,6 +607,27 @@ void ensureWifi() {
   }
 }
 
+// Percent-encodes src into dst (both plain char buffers) for use in a URL
+// query value -- project/folder names routinely contain spaces. Keeps
+// alnum and -_.~ literal, escapes everything else as %XX; truncates
+// silently if dst is too small (dst is sized 3x+1 at every call site,
+// enough for a fully-escaped watchProject).
+void urlEncode(const char *src, char *dst, size_t dstSize) {
+  static const char *hex = "0123456789ABCDEF";
+  size_t o = 0;
+  for (size_t i = 0; src[i] != '\0' && o + 4 < dstSize; i++) {
+    unsigned char c = (unsigned char)src[i];
+    if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+      dst[o++] = c;
+    } else {
+      dst[o++] = '%';
+      dst[o++] = hex[(c >> 4) & 0xF];
+      dst[o++] = hex[c & 0xF];
+    }
+  }
+  dst[o] = '\0';
+}
+
 // Runs on Core 0 (pollTask). Does the network I/O + JSON parse only --
 // never touches the LCD/buzzer/globals directly, so it can't race with
 // loop() on Core 1. Writes its result into shared* under pollMutex and
@@ -598,8 +643,14 @@ void pollOnce() {
     return;
   }
 
-  char url[160];
-  snprintf(url, sizeof(url), "%s/api/hook", bridgeUrl);
+  char url[320];
+  if (strlen(watchProject) > 0) {
+    char encoded[200];
+    urlEncode(watchProject, encoded, sizeof(encoded));
+    snprintf(url, sizeof(url), "%s/api/hook?project=%s", bridgeUrl, encoded);
+  } else {
+    snprintf(url, sizeof(url), "%s/api/hook", bridgeUrl);
+  }
 
 #if VERBOSE_SERIAL
   Serial.print("GET ");
@@ -735,7 +786,11 @@ void draw() {
   snprintf(row0, sizeof(row0), "%-15.15s%c", label, dot);
 
   char row1[17];
-  if (strcmp(status, "question") == 0) {
+  if (strcmp(status, "idle") == 0) {
+    // Only reachable with watchProject set -- the bridge has no session
+    // matching it right now (not started yet, or ended a while ago).
+    snprintf(row1, sizeof(row1), "%-16.16s", idleLabel);
+  } else if (strcmp(status, "question") == 0) {
     const char *questionText = strlen(message) > 0 ? message : questionFallbackLabel;
     snprintf(row1, sizeof(row1), "%-16.16s", questionText);
   } else if (strcmp(status, "compacting") == 0) {
@@ -970,11 +1025,13 @@ void setup() {
   s1.toCharArray(savedSsid, sizeof(savedSsid));
   String s2 = prefs.getString("pass", "");
   s2.toCharArray(savedPassword, sizeof(savedPassword));
+  prefs.getString("project", watchProject).toCharArray(watchProject, sizeof(watchProject));
   prefs.getString("workLbl", workingLabel).toCharArray(workingLabel, sizeof(workingLabel));
   prefs.getString("readyLbl", readyLabel).toCharArray(readyLabel, sizeof(readyLabel));
   prefs.getString("compLbl", compactingLabel).toCharArray(compactingLabel, sizeof(compactingLabel));
   prefs.getString("endLbl", endedLabel).toCharArray(endedLabel, sizeof(endedLabel));
   prefs.getString("qLbl", questionFallbackLabel).toCharArray(questionFallbackLabel, sizeof(questionFallbackLabel));
+  prefs.getString("idleLbl", idleLabel).toCharArray(idleLabel, sizeof(idleLabel));
   prefs.getString("toolBash", toolBashLabel).toCharArray(toolBashLabel, sizeof(toolBashLabel));
   prefs.getString("toolRead", toolReadLabel).toCharArray(toolReadLabel, sizeof(toolReadLabel));
   prefs.getString("toolWrite", toolWriteLabel).toCharArray(toolWriteLabel, sizeof(toolWriteLabel));

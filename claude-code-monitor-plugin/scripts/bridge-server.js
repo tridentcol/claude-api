@@ -35,22 +35,60 @@ function getLanIPv4() {
   return null;
 }
 
-const state = {
-  status: "working",
-  sessionId: null,
-  project: null,
-  cwd: null,
-  model: null,
-  contextUsedPercent: null,
-  inputTokens: null,
-  outputTokens: null,
-  costUsd: null,
-  currentTool: null,
-  toolDetail: null,
-  lastToolFailed: false,
-  message: null,
-  updatedAt: new Date().toISOString(),
-};
+// Keyed by project (falling back to cwd, then a fixed bucket) so multiple
+// concurrent Claude Code sessions on this Mac don't clobber each other's
+// status -- previously a single global `state` object meant whichever
+// session posted last silently overwrote every other session's status for
+// every device polling this bridge, with no way to tell them apart even if
+// you had more than one physical Buzzy. A device now opts into watching
+// one project via ?project=<name> on GET /api/hook (see the firmware's
+// "watchProject" setup field); omitting it keeps the old "whichever
+// session posted most recently" behavior, so a single-session setup needs
+// no changes at all.
+const sessions = new Map();
+let lastActiveKey = null;
+// Sessions from a Claude Code run that's long gone (closed terminal, no
+// session_end hook fired for whatever reason) shouldn't accumulate here
+// forever -- this is a long-running process by design (see the top-of-file
+// comment). Swept opportunistically on every POST, not on a timer.
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+function freshState() {
+  return {
+    status: "working",
+    sessionId: null,
+    project: null,
+    cwd: null,
+    model: null,
+    contextUsedPercent: null,
+    inputTokens: null,
+    outputTokens: null,
+    costUsd: null,
+    currentTool: null,
+    toolDetail: null,
+    lastToolFailed: false,
+    message: null,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+// Synthetic response for a requested project with no matching session --
+// distinct from every real status so firmware can show something honest
+// ("SIN SESION") instead of stale or wrong data from a different project.
+function idleState(project) {
+  return { ...freshState(), status: "idle", project: project || null };
+}
+
+function sessionKey(body) {
+  return str(body.project) || str(body.cwd) || "default";
+}
+
+function pruneStaleSessions() {
+  const now = Date.now();
+  for (const [key, s] of sessions) {
+    if (now - new Date(s.updatedAt).getTime() > SESSION_TTL_MS) sessions.delete(key);
+  }
+}
 
 function str(v) {
   return typeof v === "string" && v.length > 0 ? v : null;
@@ -61,6 +99,8 @@ function num(v) {
 
 function applyEvent(body) {
   const type = body.type;
+  const key = sessionKey(body);
+  const state = sessions.get(key) || freshState();
 
   if (str(body.sessionId)) state.sessionId = str(body.sessionId);
   if (str(body.project)) state.project = str(body.project);
@@ -133,7 +173,23 @@ function applyEvent(body) {
   }
 
   state.updatedAt = new Date().toISOString();
+  sessions.set(key, state);
+  lastActiveKey = key;
+  pruneStaleSessions();
   return true;
+}
+
+// GET /api/hook?project=<name> -- a specific session's state, or a
+// synthetic "idle" state if that project hasn't posted anything (yet, or
+// not recently enough to survive SESSION_TTL_MS). GET /api/hook with no
+// filter -- whichever session posted most recently, matching the
+// single-global-state behavior from before multi-session support existed.
+function currentState(requestedProject) {
+  if (requestedProject) {
+    return sessions.get(requestedProject) || idleState(requestedProject);
+  }
+  if (lastActiveKey && sessions.has(lastActiveKey)) return sessions.get(lastActiveKey);
+  return freshState();
 }
 
 function send(res, code, body) {
@@ -161,14 +217,16 @@ const server = http.createServer((req, res) => {
     return res.end();
   }
 
-  if (req.method === "GET" && req.url === "/whoami") {
+  const reqUrl = new URL(req.url, "http://internal");
+
+  if (req.method === "GET" && reqUrl.pathname === "/whoami") {
     const ip = getLanIPv4();
     if (!ip) return send(res, 404, { ok: false, error: "no LAN address found" });
     return send(res, 200, { ok: true, ip, port: PORT });
   }
 
-  if (req.method === "GET" && req.url === "/api/hook") {
-    return send(res, 200, state);
+  if (req.method === "GET" && reqUrl.pathname === "/api/hook") {
+    return send(res, 200, currentState(reqUrl.searchParams.get("project")));
   }
 
   if (req.method === "POST" && req.url === "/api/hook") {
