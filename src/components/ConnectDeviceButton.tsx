@@ -160,14 +160,16 @@ async function finishDeviceConfig(
 
   try {
     const saveUrl = deviceUrl.replace(/\/setup\/?$/, "/save");
+    console.log("[flash] POSTing config to", saveUrl, "body:", params.toString());
     await fetch(saveUrl, {
       method: "POST",
       mode: "no-cors",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: params.toString(),
     });
-  } catch {
-    // best effort -- the manual "Visitar dispositivo" link stays available
+    console.log("[flash] config POST fetch resolved (no-cors: can't see status/body)");
+  } catch (err) {
+    console.log("[flash] config POST threw:", err);
   }
   return { bridgeUrl };
 }
