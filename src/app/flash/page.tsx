@@ -118,13 +118,13 @@ export default function FlashPage() {
             </p>
           </div>
           <div>
-            <p className="font-semibold text-neutral-300">Cambiar el Bridge URL más adelante</p>
+            <p className="font-semibold text-neutral-300">Cambiar el Bridge URL o los mensajes más adelante</p>
             <p className="mt-1">
               Una vez configurado, su página de setup ya no está disponible por defecto. Para
-              volver a abrirla — por ejemplo si cambia de red, de Mac, o del puerto 3000 al 4317
-              del plugin — mantén presionado el botón <strong>BOOT</strong> mientras reinicias el
-              dispositivo. Se reconecta al WiFi guardado y reabre su página de configuración,
-              mostrando su IP en el LCD.
+              volver a abrirla — por ejemplo si cambia de red, de Mac, del puerto 3000 al 4317
+              del plugin, o quiere editar los mensajes de la pantalla — mantén presionado el botón{" "}
+              <strong>BOOT</strong> mientras reinicias el dispositivo. Se reconecta al WiFi
+              guardado y reabre su página de configuración, mostrando su IP en el LCD.
             </p>
           </div>
           <div>

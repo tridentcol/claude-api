@@ -111,6 +111,17 @@ char bridgeUrl[128] = "";
 char savedSsid[64] = "";
 char savedPassword[64] = "";
 
+// Row-1 labels for each status, customizable from the onboard /setup page
+// (or from /flash's browser wizard, which POSTs the same fields to /save)
+// instead of requiring a reflash to change what the LCD says. Sized to the
+// display's own 16-char width + null terminator -- draw() truncates to that
+// width anyway, so anything longer just gets cut the same way a hardcoded
+// string would.
+char workingLabel[17] = "TRABAJANDO";
+char readyLabel[17] = "LISTO";
+char compactingLabel[17] = "COMPACTANDO...";
+char endedLabel[17] = "SESION TERMINADA";
+
 // Fixed-size buffers, not String -- this state gets overwritten every
 // poll, forever, and Arduino String reallocation on a long-running ESP32
 // eventually fragments the heap. See "Robustness notes" above.
@@ -184,6 +195,17 @@ void showLines(const char *line1, const char *line2) {
 // (http://{LOCAL_IPV4}/setup) points a visitor to -- lets you finish setup
 // in the SAME browser tab used to flash, no phone required.
 
+// One <input> row for the Bridge URL config form / the row-1 label fields
+// below -- same markup shape, just a different name/value/placeholder/label.
+String configField(const char *name, const char *label, const char *value, const char *placeholder,
+                    int maxLength) {
+  return "<label style='font-size:13px;color:#aaa'>" + String(label) + "</label><br>" +
+         "<input name='" + String(name) + "' maxlength='" + String(maxLength) +
+         "' style='width:100%;padding:10px;margin:8px 0;background:#111;color:#eee;"
+         "border:1px solid #333;border-radius:6px' value='" +
+         String(value) + "' placeholder='" + String(placeholder) + "'><br>";
+}
+
 void handleConfigRoot() {
   String html =
       "<!doctype html><html><head><meta name='viewport' "
@@ -193,14 +215,14 @@ void handleConfigRoot() {
       "color:#eee;padding:2rem;max-width:420px;margin:0 auto'>"
       "<h2 style='color:#22d3ee'>Claude Code Monitor</h2>"
       "<p style='color:#999;font-size:14px'>WiFi conectado. Un ultimo dato:</p>"
-      "<form method='POST' action='/save'>"
-      "<label style='font-size:13px;color:#aaa'>Bridge URL (IP local de tu "
-      "Mac)</label><br>"
-      "<input name='bridge' style='width:100%;padding:10px;margin:8px "
-      "0;background:#111;color:#eee;border:1px solid #333;border-radius:6px' "
-      "value='" +
-      String(bridgeUrl) +
-      "' placeholder='http://192.168.1.50:4317'><br>"
+      "<form method='POST' action='/save'>" +
+      configField("bridge", "Bridge URL (IP local de tu Mac)", bridgeUrl, "http://192.168.1.50:4317", 127) +
+      "<p style='color:#999;font-size:14px;margin-top:20px'>Mensajes de la pantalla "
+      "(opcional, 16 caracteres):</p>" +
+      configField("workLbl", "Trabajando (sin herramienta activa)", workingLabel, "TRABAJANDO", 16) +
+      configField("readyLbl", "Listo", readyLabel, "LISTO", 16) +
+      configField("compLbl", "Compactando", compactingLabel, "COMPACTANDO...", 16) +
+      configField("endLbl", "Sesion terminada", endedLabel, "SESION TERMINADA", 16) +
       "<button type='submit' style='padding:12px 24px;background:#22d3ee;"
       "color:#07090c;border:none;border-radius:8px;font-weight:600'>"
       "Guardar</button>"
@@ -208,10 +230,29 @@ void handleConfigRoot() {
   configServer.send(200, "text/html", html);
 }
 
+// Saves whichever fields are present in the request -- both the Bridge-URL
+// -only POST from the browser's flashing wizard and the full form from this
+// device's own /setup page hit the same handler.
 void handleConfigSave() {
   if (configServer.hasArg("bridge")) {
     strncpy(bridgeUrl, configServer.arg("bridge").c_str(), sizeof(bridgeUrl) - 1);
     prefs.putString("bridge", bridgeUrl);
+  }
+  if (configServer.hasArg("workLbl") && configServer.arg("workLbl").length() > 0) {
+    strncpy(workingLabel, configServer.arg("workLbl").c_str(), sizeof(workingLabel) - 1);
+    prefs.putString("workLbl", workingLabel);
+  }
+  if (configServer.hasArg("readyLbl") && configServer.arg("readyLbl").length() > 0) {
+    strncpy(readyLabel, configServer.arg("readyLbl").c_str(), sizeof(readyLabel) - 1);
+    prefs.putString("readyLbl", readyLabel);
+  }
+  if (configServer.hasArg("compLbl") && configServer.arg("compLbl").length() > 0) {
+    strncpy(compactingLabel, configServer.arg("compLbl").c_str(), sizeof(compactingLabel) - 1);
+    prefs.putString("compLbl", compactingLabel);
+  }
+  if (configServer.hasArg("endLbl") && configServer.arg("endLbl").length() > 0) {
+    strncpy(endedLabel, configServer.arg("endLbl").c_str(), sizeof(endedLabel) - 1);
+    prefs.putString("endLbl", endedLabel);
   }
   configServer.send(
       200, "text/html",
@@ -479,17 +520,17 @@ void draw() {
   if (strcmp(status, "question") == 0) {
     snprintf(row1, sizeof(row1), "%-16.16s", message);
   } else if (strcmp(status, "compacting") == 0) {
-    snprintf(row1, sizeof(row1), "%-16.16s", "COMPACTANDO...");
+    snprintf(row1, sizeof(row1), "%-16.16s", compactingLabel);
   } else if (strcmp(status, "ended") == 0) {
-    snprintf(row1, sizeof(row1), "%-16.16s", "SESION TERMINADA");
+    snprintf(row1, sizeof(row1), "%-16.16s", endedLabel);
   } else if (strcmp(status, "ready") == 0) {
     if (contextPct >= 0) {
-      snprintf(row1, sizeof(row1), "%-12.12s%3d%%", "LISTO", contextPct);
+      snprintf(row1, sizeof(row1), "%-12.12s%3d%%", readyLabel, contextPct);
     } else {
-      snprintf(row1, sizeof(row1), "%-16.16s", "LISTO");
+      snprintf(row1, sizeof(row1), "%-16.16s", readyLabel);
     }
   } else { // working
-    const char *toolLabel = strlen(currentTool) > 0 ? currentTool : "TRABAJANDO";
+    const char *toolLabel = strlen(currentTool) > 0 ? currentTool : workingLabel;
     if (contextPct >= 0) {
       snprintf(row1, sizeof(row1), "%-12.12s%3d%%", toolLabel, contextPct);
     } else {
@@ -543,6 +584,10 @@ void setup() {
   s1.toCharArray(savedSsid, sizeof(savedSsid));
   String s2 = prefs.getString("pass", "");
   s2.toCharArray(savedPassword, sizeof(savedPassword));
+  prefs.getString("workLbl", workingLabel).toCharArray(workingLabel, sizeof(workingLabel));
+  prefs.getString("readyLbl", readyLabel).toCharArray(readyLabel, sizeof(readyLabel));
+  prefs.getString("compLbl", compactingLabel).toCharArray(compactingLabel, sizeof(compactingLabel));
+  prefs.getString("endLbl", endedLabel).toCharArray(endedLabel, sizeof(endedLabel));
 
   bool connected = tryReconnectSavedWifi();
   if (!connected) {

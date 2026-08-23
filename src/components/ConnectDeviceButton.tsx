@@ -31,6 +31,7 @@ type FlashPhase =
   | { step: "resetting"; attempt: number; maxAttempts: number }
   | { step: "wifi-form"; error?: string }
   | { step: "wifi-connecting" }
+  | { step: "customize-messages"; deviceUrl: string | null }
   | { step: "auto-configuring" }
   | { step: "success"; deviceUrl: string | null; bridgeUrl: string | null }
   | { step: "error"; message: string; canRetryResetOnly?: boolean };
@@ -39,6 +40,23 @@ interface Session {
   transport: Transport;
   esploader: ESPLoader;
 }
+
+// Same defaults the firmware itself falls back to (see draw() /
+// ClaudeCodeMonitorLCD.ino) -- shown pre-filled so accepting them as-is is a
+// no-op, not a special "skip" path.
+interface ScreenLabels {
+  workingLabel: string;
+  readyLabel: string;
+  compactingLabel: string;
+  endedLabel: string;
+}
+
+const DEFAULT_LABELS: ScreenLabels = {
+  workingLabel: "TRABAJANDO",
+  readyLabel: "LISTO",
+  compactingLabel: "COMPACTANDO...",
+  endedLabel: "SESION TERMINADA",
+};
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -73,32 +91,44 @@ async function probeWhoami(url: string, timeoutMs: number): Promise<{ ip: string
 }
 
 // Best-effort: tries the plugin bridge (4317) then a plain `npm run dev`
-// (3000), and if either answers, POSTs the Bridge URL straight to the
-// device's own /save endpoint over the LAN -- the same form the onboard
-// /setup page submits. `no-cors` means we can't read the response, so a
-// resolved fetch is treated as "sent", not as a confirmed save; the manual
-// "Visitar dispositivo" link stays available as a fallback either way.
-async function autoConfigureBridge(deviceUrl: string): Promise<string | null> {
+// (3000) for this Mac's LAN IP, then POSTs whatever it found together with
+// the screen labels to the device's own /save endpoint over the LAN -- the
+// same form the onboard /setup page submits, so the labels save even when
+// no local bridge is running to auto-detect. `no-cors` means we can't read
+// the response, so a resolved fetch is treated as "sent", not as a
+// confirmed save; the manual "Visitar dispositivo" link stays available as
+// a fallback either way.
+async function finishDeviceConfig(
+  deviceUrl: string,
+  labels: ScreenLabels,
+): Promise<{ bridgeUrl: string | null }> {
   const candidates = ["http://localhost:4317/whoami", "http://localhost:3000/api/whoami"];
   let found: { ip: string; port: number } | null = null;
   for (const url of candidates) {
     found = await probeWhoami(url, 1500);
     if (found) break;
   }
-  if (!found) return null;
-  const bridgeUrl = `http://${found.ip}:${found.port}`;
+  const bridgeUrl = found ? `http://${found.ip}:${found.port}` : null;
+
+  const params = new URLSearchParams();
+  if (bridgeUrl) params.set("bridge", bridgeUrl);
+  params.set("workLbl", labels.workingLabel);
+  params.set("readyLbl", labels.readyLabel);
+  params.set("compLbl", labels.compactingLabel);
+  params.set("endLbl", labels.endedLabel);
+
   try {
     const saveUrl = deviceUrl.replace(/\/setup\/?$/, "/save");
     await fetch(saveUrl, {
       method: "POST",
       mode: "no-cors",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: `bridge=${encodeURIComponent(bridgeUrl)}`,
+      body: params.toString(),
     });
   } catch {
-    return null;
+    // best effort -- the manual "Visitar dispositivo" link stays available
   }
-  return bridgeUrl;
+  return { bridgeUrl };
 }
 
 function describeImprovError(code: number): string {
@@ -287,13 +317,17 @@ export default function ConnectDeviceButton() {
       } else if (errorMessage) {
         setPhase({ step: "wifi-form", error: errorMessage });
       } else {
-        setPhase({ step: "auto-configuring" });
-        const bridgeUrl = deviceUrl ? await autoConfigureBridge(deviceUrl) : null;
-        setPhase({ step: "success", deviceUrl, bridgeUrl });
+        setPhase({ step: "customize-messages", deviceUrl });
       }
     } catch {
       setPhase({ step: "wifi-form", error: "Se perdió la conexión con el dispositivo. Intenta de nuevo." });
     }
+  }
+
+  async function submitLabels(deviceUrl: string | null, labels: ScreenLabels) {
+    setPhase({ step: "auto-configuring" });
+    const { bridgeUrl } = deviceUrl ? await finishDeviceConfig(deviceUrl, labels) : { bridgeUrl: null };
+    setPhase({ step: "success", deviceUrl, bridgeUrl });
   }
 
   if (!supported) {
@@ -337,6 +371,9 @@ export default function ConnectDeviceButton() {
               />
             )}
             {phase.step === "wifi-connecting" && <WifiConnectingStep />}
+            {phase.step === "customize-messages" && (
+              <CustomizeMessagesStep onSubmit={(labels) => submitLabels(phase.deviceUrl, labels)} />
+            )}
             {phase.step === "auto-configuring" && <AutoConfiguringStep />}
             {phase.step === "success" && (
               <SuccessStep deviceUrl={phase.deviceUrl} bridgeUrl={phase.bridgeUrl} onClose={closeAndReset} />
@@ -473,6 +510,76 @@ function WifiConnectingStep() {
       <h2 className="text-lg font-semibold">Conectando a la red…</h2>
       <p className="text-sm text-neutral-400">Puede tardar unos segundos.</p>
     </div>
+  );
+}
+
+function CustomizeMessagesStep({ onSubmit }: { onSubmit: (labels: ScreenLabels) => void }) {
+  const [labels, setLabels] = useState<ScreenLabels>(DEFAULT_LABELS);
+
+  function field(key: keyof ScreenLabels) {
+    return {
+      value: labels[key],
+      onChange: (e: React.ChangeEvent<HTMLInputElement>) => setLabels({ ...labels, [key]: e.target.value }),
+    };
+  }
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmit(labels);
+      }}
+      className="space-y-4"
+    >
+      <h2 className="text-lg font-semibold">Personaliza la pantalla</h2>
+      <p className="text-sm text-neutral-400">
+        Qué muestra la fila de abajo del LCD en cada estado — déjalo así si prefieres lo de siempre (máx.
+        16 caracteres).
+      </p>
+      <div className="space-y-3">
+        <div className="space-y-1">
+          <label className="block text-xs text-neutral-400">Trabajando (sin herramienta activa)</label>
+          <input
+            type="text"
+            maxLength={16}
+            {...field("workingLabel")}
+            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
+          />
+        </div>
+        <div className="space-y-1">
+          <label className="block text-xs text-neutral-400">Listo</label>
+          <input
+            type="text"
+            maxLength={16}
+            {...field("readyLabel")}
+            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
+          />
+        </div>
+        <div className="space-y-1">
+          <label className="block text-xs text-neutral-400">Compactando</label>
+          <input
+            type="text"
+            maxLength={16}
+            {...field("compactingLabel")}
+            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
+          />
+        </div>
+        <div className="space-y-1">
+          <label className="block text-xs text-neutral-400">Sesión terminada</label>
+          <input
+            type="text"
+            maxLength={16}
+            {...field("endedLabel")}
+            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
+          />
+        </div>
+      </div>
+      <div className="flex justify-end pt-2 text-sm">
+        <button type="submit" className="rounded-md bg-cyan-400 px-4 py-2 font-medium text-[#07090c] hover:bg-cyan-300">
+          Continuar
+        </button>
+      </div>
+    </form>
   );
 }
 
