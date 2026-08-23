@@ -248,6 +248,27 @@ void onImprovWifiError(ImprovTypes::Error err) {
   Serial.println((int)err);
 }
 
+// The Improv library's own default tryConnectToWifi() blocks on delay() in a
+// loop that never services Improv -- harmless on its own (the browser's
+// WIFI_SETTINGS timeout is 30s, well over this loop's 10s worst case), but
+// it leaves the serial link completely silent while it runs, which reads
+// exactly like a hang from the browser side. Providing our own means the
+// link stays alive and any transient stall doesn't masquerade as one.
+bool customConnectWiFi(const char *ssid, const char *password) {
+  WiFi.mode(WIFI_STA);
+  if (WiFi.status() == WL_CONNECTED) {
+    WiFi.disconnect();
+    delay(100);
+  }
+  WiFi.begin(ssid, password);
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < 15000) {
+    improvSerial.handleSerial();
+    delay(20);
+  }
+  return WiFi.status() == WL_CONNECTED;
+}
+
 // ---------- Captive portal (fallback setup path, phone-based) ----------
 
 void runSetupPortal() {
@@ -493,6 +514,7 @@ void setup() {
                               "http://{LOCAL_IPV4}/setup");
   improvSerial.onImprovConnected(onImprovWifiConnected);
   improvSerial.onImprovError(onImprovWifiError);
+  improvSerial.setCustomConnectWiFi(customConnectWiFi);
   unsigned long improvEarlyStart = millis();
   while (millis() - improvEarlyStart < 2500) {
     improvSerial.handleSerial();
