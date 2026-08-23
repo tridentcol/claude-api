@@ -74,10 +74,16 @@
 #include <ImprovWiFiLibrary.h>
 #include <LiquidCrystal_I2C.h>
 #include <Preferences.h>
+#include <Update.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <WiFiManager.h>
 #include <Wire.h>
+#include <esp_ota_ops.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <freertos/semphr.h>
 
 #define LCD_SDA 21
 #define LCD_SCL 22
@@ -115,10 +121,30 @@ static const unsigned long IMPROV_WINDOW_MS = 300000;
 // Bridge URL to be submitted, once WiFi connects via Improv.
 static const unsigned long CONFIG_SERVER_WINDOW_MS = 300000;
 
+// ---------- OTA updates ----------
+// Must be bumped by hand alongside public/firmware/claude-code-monitor-lcd
+// .manifest.json's "version" field on every release -- this is the only
+// thing checkForOtaUpdate() compares against to decide whether a newer
+// build is available. The partition table already has two ~1.25MB OTA app
+// slots (app0/app1, confirmed by decoding the compiled partitions.bin) --
+// no repartition/full-erase needed for any already-flashed device.
+#define FIRMWARE_VERSION "1.3.2"
+static const char *OTA_MANIFEST_URL =
+    "https://claude-api-kappa.vercel.app/firmware/claude-code-monitor-lcd.manifest.json";
+static const char *OTA_BIN_URL =
+    "https://claude-api-kappa.vercel.app/firmware/claude-code-monitor-lcd.bin";
+// How often to check for a new version once running normally. The very
+// first check happens OTA_INITIAL_CHECK_DELAY_MS after boot instead of
+// immediately, so a fresh boot's early Improv/WiFi/config-portal windows
+// never race against an update check.
+static const unsigned long OTA_CHECK_INTERVAL_MS = 6UL * 60 * 60 * 1000;
+static const unsigned long OTA_INITIAL_CHECK_DELAY_MS = 20000;
+
 LiquidCrystal_I2C *lcd = nullptr;
 Preferences prefs;
 ImprovWiFi improvSerial(&Serial);
 WebServer configServer(80);
+TaskHandle_t pollTaskHandle = nullptr;
 
 char bridgeUrl[128] = "";
 char savedSsid[64] = "";
@@ -166,6 +192,27 @@ bool lastPollOk = false;
 bool configServerRunning = false;
 bool setupComplete = false;
 bool forceSetup = false;
+
+// ---------- Dual-core polling ----------
+// The HTTP GET to the bridge (poll(), below) used to run inline in loop() on
+// Core 1 -- the same core driving the LCD, buzzer, Improv, mDNS and the
+// config webserver. Its 3s timeout meant a slow/unreachable bridge froze
+// all of those for up to 3s every POLL_INTERVAL_MS, not just the display.
+// Arduino-ESP32 already pins loop() to Core 1 and runs the WiFi/BT stack's
+// own internals on Core 0 -- pollTask below joins it there, so a stalled
+// bridge only ever delays the NEXT status update, never the UI. Guarded by
+// pollMutex since it's the only state shared across the two cores; only the
+// network request + JSON parse happen on Core 0, everything else (buzzer
+// timing, sound-on-change decisions, draw()) stays on Core 1 in loop().
+SemaphoreHandle_t pollMutex = nullptr;
+volatile bool pollDirty = false;
+char sharedStatus[16] = "working";
+char sharedProject[64] = "";
+char sharedModel[32] = "";
+char sharedTool[32] = "";
+char sharedMessage[128] = "";
+int sharedContextPct = -1;
+bool sharedPollOk = false;
 
 // While status stays "question", nudge again periodically instead of
 // beeping once and going silent -- a single beep is easy to miss if
@@ -305,8 +352,27 @@ void handleConfigRoot() {
       "<button type='submit' style='padding:12px 24px;background:#22d3ee;"
       "color:#07090c;border:none;border-radius:8px;font-weight:600'>"
       "Guardar</button>"
-      "</form></body></html>";
+      "</form>"
+      "<p style='margin-top:24px;font-size:12px;color:#666'>Firmware v" FIRMWARE_VERSION
+      " -- <a href='/ota-check' style='color:#22d3ee'>buscar actualizacion ahora</a>"
+      "</p></body></html>";
   configServer.send(200, "text/html", html);
+}
+
+// Manual trigger for anyone who doesn't want to wait for the next
+// OTA_CHECK_INTERVAL_MS window (e.g. right after a new version ships).
+// Responds first so the browser gets a page even though a found update
+// reboots the device moments later.
+void handleOtaCheckRequest() {
+  configServer.send(
+      200, "text/html",
+      "<!doctype html><html><body style='font-family:-apple-system,sans-serif;"
+      "background:#07090c;color:#eee;padding:2rem;text-align:center'>"
+      "<h2>Buscando actualizacion...</h2><p style='color:#999'>Si hay una nueva "
+      "version, el dispositivo se reiniciara solo en unos segundos. Si no, no "
+      "pasa nada mas.</p></body></html>");
+  delay(150); // let the response above actually flush first
+  checkForOtaUpdate();
 }
 
 // Shared by every label field below -- only overwrites when the form
@@ -352,6 +418,7 @@ void startConfigServer() {
   configServer.on("/", HTTP_GET, handleConfigRoot);
   configServer.on("/setup", HTTP_GET, handleConfigRoot);
   configServer.on("/save", HTTP_POST, handleConfigSave);
+  configServer.on("/ota-check", HTTP_GET, handleOtaCheckRequest);
   configServer.begin();
   configServerRunning = true;
 }
@@ -516,8 +583,20 @@ void ensureWifi() {
   }
 }
 
-void poll() {
-  if (WiFi.status() != WL_CONNECTED || strlen(bridgeUrl) == 0) return;
+// Runs on Core 0 (pollTask). Does the network I/O + JSON parse only --
+// never touches the LCD/buzzer/globals directly, so it can't race with
+// loop() on Core 1. Writes its result into shared* under pollMutex and
+// raises pollDirty for loop() to pick up.
+void pollOnce() {
+  if (WiFi.status() != WL_CONNECTED || strlen(bridgeUrl) == 0) {
+    // Still raise pollDirty -- otherwise draw() never runs again while
+    // disconnected and the 'x' connectivity dot goes stale on screen.
+    xSemaphoreTake(pollMutex, portMAX_DELAY);
+    sharedPollOk = false;
+    pollDirty = true;
+    xSemaphoreGive(pollMutex);
+    return;
+  }
 
   char url[160];
   snprintf(url, sizeof(url), "%s/api/hook", bridgeUrl);
@@ -530,10 +609,13 @@ void poll() {
 
   HTTPClient http;
   if (!http.begin(url)) {
-    lastPollOk = false;
 #if VERBOSE_SERIAL
     Serial.println("http.begin() fallo (URL invalida?)");
 #endif
+    xSemaphoreTake(pollMutex, portMAX_DELAY);
+    sharedPollOk = false;
+    pollDirty = true;
+    xSemaphoreGive(pollMutex);
     return;
   }
   http.setTimeout(3000);
@@ -548,8 +630,11 @@ void poll() {
     Serial.println(http.errorToString(code));
   }
   if (code != 200) {
-    lastPollOk = false;
     http.end();
+    xSemaphoreTake(pollMutex, portMAX_DELAY);
+    sharedPollOk = false;
+    pollDirty = true;
+    xSemaphoreGive(pollMutex);
     return;
   }
 
@@ -564,17 +649,52 @@ void poll() {
   if (err) {
     Serial.print("error parseando JSON: ");
     Serial.println(err.c_str());
-    lastPollOk = false;
+    xSemaphoreTake(pollMutex, portMAX_DELAY);
+    sharedPollOk = false;
+    pollDirty = true;
+    xSemaphoreGive(pollMutex);
     return;
   }
 
-  lastPollOk = true;
-  strlcpy(status, doc["status"] | "working", sizeof(status));
-  strlcpy(project, doc["project"] | "", sizeof(project));
-  strlcpy(model, doc["model"] | "", sizeof(model));
-  strlcpy(currentTool, doc["currentTool"] | "", sizeof(currentTool));
-  strlcpy(message, doc["message"] | "", sizeof(message));
-  contextPct = doc["contextUsedPercent"] | -1;
+  xSemaphoreTake(pollMutex, portMAX_DELAY);
+  sharedPollOk = true;
+  strlcpy(sharedStatus, doc["status"] | "working", sizeof(sharedStatus));
+  strlcpy(sharedProject, doc["project"] | "", sizeof(sharedProject));
+  strlcpy(sharedModel, doc["model"] | "", sizeof(sharedModel));
+  strlcpy(sharedTool, doc["currentTool"] | "", sizeof(sharedTool));
+  strlcpy(sharedMessage, doc["message"] | "", sizeof(sharedMessage));
+  sharedContextPct = doc["contextUsedPercent"] | -1;
+  pollDirty = true;
+  xSemaphoreGive(pollMutex);
+}
+
+void pollTaskFn(void *param) {
+  for (;;) {
+    pollOnce();
+    vTaskDelay(pdMS_TO_TICKS(POLL_INTERVAL_MS));
+  }
+}
+
+// Runs on Core 1 (loop()). Copies the latest fetched values out of shared*
+// into the display-facing globals, decides whether the status change
+// deserves a sound, then draws. Kept separate from pollOnce() so buzzer
+// timing (blocking delay() calls) never happens on the network-I/O core.
+void applyPolledStatus() {
+  xSemaphoreTake(pollMutex, portMAX_DELAY);
+  lastPollOk = sharedPollOk;
+  strlcpy(status, sharedStatus, sizeof(status));
+  strlcpy(project, sharedProject, sizeof(project));
+  strlcpy(model, sharedModel, sizeof(model));
+  strlcpy(currentTool, sharedTool, sizeof(currentTool));
+  strlcpy(message, sharedMessage, sizeof(message));
+  contextPct = sharedContextPct;
+  pollDirty = false;
+  xSemaphoreGive(pollMutex);
+
+  if (!lastPollOk) {
+    draw();
+    return;
+  }
 
   if (strcmp(status, lastStatusBuf) != 0) {
     if (strcmp(status, "working") == 0) {
@@ -591,6 +711,8 @@ void poll() {
     soundQuestion();
     lastQuestionReminder = millis();
   }
+
+  draw();
 }
 
 // Maps a raw tool name from Claude Code's hooks (currentTool) to a
@@ -638,6 +760,140 @@ void draw() {
   showLines(row0, row1);
 }
 
+// ---------- OTA updates ----------
+
+// true if a > b, both "MAJOR.MINOR.PATCH". Missing/malformed fields parse
+// as 0, so this degrades safely rather than crashing on an odd manifest.
+bool versionGreater(const char *a, const char *b) {
+  int aMaj = 0, aMin = 0, aPatch = 0, bMaj = 0, bMin = 0, bPatch = 0;
+  sscanf(a, "%d.%d.%d", &aMaj, &aMin, &aPatch);
+  sscanf(b, "%d.%d.%d", &bMaj, &bMin, &bPatch);
+  if (aMaj != bMaj) return aMaj > bMaj;
+  if (aMin != bMin) return aMin > bMin;
+  return aPatch > bPatch;
+}
+
+// Downloads and flashes OTA_BIN_URL into the inactive app slot, showing
+// progress on the LCD, then reboots into it on success. The poll task is
+// suspended for the duration -- flash writes and a second concurrent
+// WiFi/HTTP user on the other core is more risk than this rare, high-stakes
+// operation needs. Leaves the CURRENT app slot untouched until Update.end()
+// verifies the new image is complete and its size/CRC checks pass, so a
+// failed download or a dropped connection just leaves the device running
+// what it was already running -- worst case if a bad image somehow did
+// pass those checks and failed to boot is the same USB reflash already
+// needed to recover from any other bad flash.
+void applyOtaUpdate(const char *newVersion) {
+  if (pollTaskHandle) vTaskSuspend(pollTaskHandle);
+  showLines("Actualizando...", newVersion);
+
+  WiFiClientSecure client;
+  client.setInsecure(); // no CA bundle carried -- see firmware/README.md
+  HTTPClient http;
+  if (!http.begin(client, OTA_BIN_URL)) {
+    showLines("Error OTA", "sin conexion");
+    delay(2000);
+    if (pollTaskHandle) vTaskResume(pollTaskHandle);
+    return;
+  }
+  http.setTimeout(15000);
+
+  int code = http.GET();
+  int contentLength = http.getSize();
+  if (code != 200 || contentLength <= 0) {
+    showLines("Error OTA", "descarga fallo");
+    Serial.print("OTA: GET fallo, codigo=");
+    Serial.println(code);
+    delay(2000);
+    http.end();
+    if (pollTaskHandle) vTaskResume(pollTaskHandle);
+    return;
+  }
+
+  if (!Update.begin(contentLength)) {
+    showLines("Error OTA", "sin espacio?");
+    delay(2000);
+    http.end();
+    if (pollTaskHandle) vTaskResume(pollTaskHandle);
+    return;
+  }
+
+  WiFiClient *stream = http.getStreamPtr();
+  size_t written = 0;
+  uint8_t buf[1024];
+  unsigned long lastDraw = 0;
+  unsigned long lastByteAt = millis();
+  while (written < (size_t)contentLength && http.connected()) {
+    size_t avail = stream->available();
+    if (avail == 0) {
+      if (millis() - lastByteAt > 15000) break; // stalled connection
+      delay(5);
+      continue;
+    }
+    size_t toRead = avail > sizeof(buf) ? sizeof(buf) : avail;
+    size_t n = stream->readBytes(buf, toRead);
+    if (n == 0) continue;
+    Update.write(buf, n);
+    written += n;
+    lastByteAt = millis();
+    if (millis() - lastDraw > 400) {
+      lastDraw = millis();
+      char pct[17];
+      snprintf(pct, sizeof(pct), "%d%%", (int)(100UL * written / contentLength));
+      showLines("Actualizando...", pct);
+    }
+  }
+  http.end();
+
+  if (written != (size_t)contentLength || !Update.end(true)) {
+    Update.abort();
+    showLines("Error OTA", "escritura fallo");
+    Serial.print("OTA: escritos ");
+    Serial.print(written);
+    Serial.print(" de ");
+    Serial.println(contentLength);
+    delay(2500);
+    if (pollTaskHandle) vTaskResume(pollTaskHandle);
+    return;
+  }
+
+  showLines("Actualizado", "reiniciando...");
+  delay(1200);
+  ESP.restart();
+}
+
+// Cheap (a few KB JSON GET), safe to call from loop() on a timer. Only
+// applyOtaUpdate() -- triggered when a strictly newer version is found --
+// is the heavy/blocking part.
+void checkForOtaUpdate() {
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  if (!http.begin(client, OTA_MANIFEST_URL)) return;
+  http.setTimeout(8000);
+
+  int code = http.GET();
+  if (code != 200) {
+    http.end();
+    return;
+  }
+  String payload = http.getString();
+  http.end();
+
+  JsonDocument doc;
+  if (deserializeJson(doc, payload)) return;
+  const char *remoteVersion = doc["version"] | "";
+  if (strlen(remoteVersion) == 0) return;
+
+  if (versionGreater(remoteVersion, FIRMWARE_VERSION)) {
+    Serial.print("OTA: version nueva disponible ");
+    Serial.println(remoteVersion);
+    applyOtaUpdate(remoteVersion);
+  } else {
+    Serial.println("OTA: ya esta al dia.");
+  }
+}
+
 void setup() {
   Serial.begin(115200);
 
@@ -675,7 +931,9 @@ void setup() {
   digitalWrite(BUZZER_PIN, LOW);
 
   // BOOT held low at reset -> reopen /setup after connecting, even with
-  // saved WiFi + bridge. Checked once, this early, before anything slow.
+  // saved WiFi + bridge. Checked once, this early, before anything slow --
+  // catches BOOT pressed right as/just after USB power lands, before the
+  // LCD is even lit.
   pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
   delay(20);
   forceSetup = (digitalRead(BOOT_BUTTON_PIN) == LOW);
@@ -685,6 +943,25 @@ void setup() {
   lcd = new LiquidCrystal_I2C(addr, 16, 2);
   lcd->init();
   lcd->backlight();
+
+  // Second, VISIBLE chance: the check above requires holding BOOT blind,
+  // before there's anything on screen, in a window timed to the second --
+  // easy to miss by a fraction of a second (confirmed live: a press that
+  // starts right as USB connects instead of right after it does nothing
+  // but sit in the ROM bootloader -- see firmware/README.md's BOOT-button
+  // note on /flash). This adds ~1.2s with the LCD already on and an
+  // explicit prompt, so pressing "a bit late" still works.
+  if (!forceSetup) {
+    showLines("Manten BOOT", "p/reconfigurar");
+    unsigned long bootWindowStart = millis();
+    while (millis() - bootWindowStart < 1200) {
+      if (digitalRead(BOOT_BUTTON_PIN) == LOW) {
+        forceSetup = true;
+        break;
+      }
+      delay(20);
+    }
+  }
 
   prefs.begin("claude-code-mon", false);
   String savedBridge = prefs.getString("bridge", "");
@@ -721,24 +998,43 @@ void setup() {
 
   showLines("BUZZY", "conectando...");
   delay(500);
-  poll();
-  draw();
+
+  pollMutex = xSemaphoreCreateMutex();
+  pollOnce();          // synchronous first fetch, so the LCD isn't blank
+  applyPolledStatus();  // until pollTask's first cycle completes
+  xTaskCreatePinnedToCore(pollTaskFn, "pollTask", 8192, nullptr, 1, &pollTaskHandle, 0);
+
+  // This boot reached steady state (WiFi + poll task both up) -- tell the
+  // bootloader this app slot is good, so it doesn't roll back to the
+  // previous one on the next reset. Only matters after an OTA update; a
+  // no-op the rest of the time.
+  esp_ota_mark_app_valid_cancel_rollback();
 }
 
 void loop() {
-  static unsigned long lastPoll = 0;
-  unsigned long now = millis();
-
   improvSerial.handleSerial();
   if (configServerRunning) configServer.handleClient();
 
   ensureWifi();
   ensureMDNS();
 
-  if (now - lastPoll >= POLL_INTERVAL_MS) {
-    lastPoll = now;
-    poll();
-    draw();
+  if (pollDirty) {
+    applyPolledStatus();
+  }
+
+  static unsigned long lastOtaCheck = 0;
+  unsigned long now = millis();
+  if (lastOtaCheck == 0) {
+    // First check waits OTA_INITIAL_CHECK_DELAY_MS past boot rather than
+    // firing at millis()==(something small), so it can't land inside the
+    // fresh-boot Improv/portal windows above.
+    if (now >= OTA_INITIAL_CHECK_DELAY_MS) {
+      lastOtaCheck = now;
+      checkForOtaUpdate();
+    }
+  } else if (now - lastOtaCheck >= OTA_CHECK_INTERVAL_MS) {
+    lastOtaCheck = now;
+    checkForOtaUpdate();
   }
 
   delay(20);
