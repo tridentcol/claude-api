@@ -30,20 +30,53 @@ const STATES = [
 export default function Home() {
   return (
     <div className="flex min-h-screen flex-col bg-[#07090c] text-neutral-100">
-      <nav className="flex items-center justify-between px-6 py-6 sm:px-10">
-        <span
+      <nav className="flex flex-wrap items-center justify-between gap-4 px-6 py-6 sm:px-10">
+        <a
+          href="#top"
           className="text-cyan-300"
           style={{ fontFamily: "var(--font-pixel)", fontSize: "11px", letterSpacing: "0.1em" }}
         >
           CLAUDE_MONITOR
-        </span>
-        <a href="#instalar" className="text-sm text-neutral-400 transition hover:text-neutral-200">
-          Instalar
         </a>
+        <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm">
+          <a
+            href="#como"
+            className="rounded-full border border-neutral-800 px-3 py-1.5 text-neutral-400 transition hover:border-neutral-600 hover:text-neutral-200"
+          >
+            Cómo instalar
+          </a>
+          <a
+            href="#muestra"
+            className="rounded-full border border-neutral-800 px-3 py-1.5 text-neutral-400 transition hover:border-neutral-600 hover:text-neutral-200"
+          >
+            Qué muestra
+          </a>
+          <a
+            href="#datos"
+            className="rounded-full border border-neutral-800 px-3 py-1.5 text-neutral-400 transition hover:border-neutral-600 hover:text-neutral-200"
+          >
+            Datos
+          </a>
+          <Link
+            href="/terminal"
+            className="rounded-full border border-neutral-800 px-3 py-1.5 text-neutral-400 transition hover:border-neutral-600 hover:text-neutral-200"
+          >
+            Ver en vivo
+          </Link>
+          <a
+            href="#instalar"
+            className="rounded-full border border-cyan-800/60 bg-cyan-950/30 px-3 py-1.5 text-cyan-300 transition hover:border-cyan-500 hover:text-cyan-200"
+          >
+            Instalar
+          </a>
+        </div>
       </nav>
 
       {/* Hero */}
-      <section className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 items-center gap-16 px-6 py-16 sm:px-10 lg:grid-cols-[1.05fr_1fr] lg:py-24">
+      <section
+        id="top"
+        className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 items-center gap-16 px-6 py-16 sm:px-10 lg:grid-cols-[1.05fr_1fr] lg:py-24"
+      >
         <div>
           <h1
             className="text-5xl leading-[1.05] text-neutral-50 sm:text-6xl"
@@ -73,7 +106,7 @@ export default function Home() {
       </section>
 
       {/* How it works */}
-      <section className="border-t border-neutral-900 px-6 py-20 sm:px-10">
+      <section id="como" className="scroll-mt-24 border-t border-neutral-900 px-6 py-20 sm:px-10">
         <div className="mx-auto max-w-6xl">
           <h2 className="text-3xl text-neutral-50" style={{ fontFamily: "var(--font-terminal)" }}>
             Cómo se instala
@@ -93,7 +126,7 @@ export default function Home() {
       </section>
 
       {/* What it shows */}
-      <section className="border-t border-neutral-900 px-6 py-20 sm:px-10">
+      <section id="muestra" className="scroll-mt-24 border-t border-neutral-900 px-6 py-20 sm:px-10">
         <div className="mx-auto grid max-w-6xl grid-cols-1 items-center gap-14 lg:grid-cols-[1fr_1fr]">
           <div className="order-2 lg:order-1">
             <h2 className="text-3xl text-neutral-50" style={{ fontFamily: "var(--font-terminal)" }}>
@@ -126,7 +159,7 @@ export default function Home() {
       </section>
 
       {/* Install */}
-      <section id="instalar" className="border-t border-neutral-900 px-6 py-20 sm:px-10">
+      <section id="instalar" className="scroll-mt-24 border-t border-neutral-900 px-6 py-20 sm:px-10">
         <div className="mx-auto max-w-6xl">
           <h2 className="text-3xl text-neutral-50" style={{ fontFamily: "var(--font-terminal)" }}>
             Instalar
@@ -154,7 +187,7 @@ export default function Home() {
       </section>
 
       {/* Data source */}
-      <section className="border-t border-neutral-900 px-6 py-20 sm:px-10">
+      <section id="datos" className="scroll-mt-24 border-t border-neutral-900 px-6 py-20 sm:px-10">
         <div className="mx-auto max-w-6xl">
           <h2 className="text-3xl text-neutral-50" style={{ fontFamily: "var(--font-terminal)" }}>
             De dónde vienen los datos
