@@ -318,8 +318,14 @@ export default function ConnectDeviceButton() {
     for (let i = 0; i < RESET_ATTEMPTS.length; i++) {
       setPhase({ step: "resetting", attempt: i + 1, maxAttempts: RESET_ATTEMPTS.length });
       try {
-        await withTimeout(applyResetSequence(device, RESET_ATTEMPTS[i]), 4000, "reset");
+        // Port starts closed on the first attempt (esploader's transport
+        // was disconnected right after flashing) and open on every attempt
+        // after (left that way at the end of a prior iteration) --
+        // reopenPort() handles both by checking readable/writable first.
+        // setSignals() requires the port to already be open, so this has
+        // to run before applyResetSequence(), not after.
         await withTimeout(reopenPort(device, 115200), 4000, "reopen");
+        await withTimeout(applyResetSequence(device, RESET_ATTEMPTS[i]), 4000, "reset");
         await sleep(RESET_SETTLE_MS);
 
         let alive = false;
