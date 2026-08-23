@@ -31,7 +31,11 @@
 // (nothing left to configure on a normal boot). To go back in -- e.g. to
 // change the Bridge URL -- hold the ESP32's BOOT button while it powers up
 // or resets; it reconnects to saved WiFi as usual but also reopens /setup,
-// and shows its IP on the LCD for a couple seconds.
+// showing its mDNS address (http://buzzy-xxxx.local/setup, unique per
+// device via its MAC) on the LCD for a couple seconds -- no need to know
+// its IP. Falls back to a raw IP visit only if mDNS doesn't resolve on the
+// visitor's OS (Windows needs Bonjour installed; macOS/iOS/Linux work
+// out of the box).
 //
 // Row 0: current project (or model, if no project yet) + connectivity dot
 //        (* = last poll OK, x = failed).
@@ -65,6 +69,7 @@
 // source.)
 
 #include <ArduinoJson.h>
+#include <ESPmDNS.h>
 #include <HTTPClient.h>
 #include <ImprovWiFiLibrary.h>
 #include <LiquidCrystal_I2C.h>
@@ -214,6 +219,48 @@ void showLines(const char *line1, const char *line2) {
   lcd->print(line2);
 }
 
+// ---------- mDNS (buzzy-xxxx.local) ----------
+// Lets people get back into the device's /setup page later (change the
+// Bridge URL, edit LCD labels) without knowing or looking up its IP.
+// Suffixed with 2 bytes of the MAC so multiple devices on one LAN don't
+// collide on the same hostname.
+
+char mdnsHostname[20] = "";
+bool mdnsStarted = false;
+
+void computeMdnsHostname() {
+  if (mdnsHostname[0] != '\0') return;
+  String mac = WiFi.macAddress(); // e.g. "B0:CB:D8:C0:5E:C8"
+  String suffix = mac.substring(12, 14) + mac.substring(15, 17); // "5EC8"
+  suffix.toLowerCase();
+  snprintf(mdnsHostname, sizeof(mdnsHostname), "buzzy-%s", suffix.c_str());
+}
+
+// Safe to call anytime (e.g. every loop() iteration) -- no-ops once started
+// or while there's no WiFi connection yet. MDNS.begin() only works AFTER
+// the WiFi stack is up; calling it earlier silently fails.
+void ensureMDNS() {
+  if (mdnsStarted || WiFi.status() != WL_CONNECTED) return;
+  computeMdnsHostname();
+  if (MDNS.begin(mdnsHostname)) {
+    mdnsStarted = true;
+    Serial.print("mDNS listo: http://");
+    Serial.print(mdnsHostname);
+    Serial.println(".local/setup");
+  }
+}
+
+// "<hostname>.local" -- always exactly 16 characters (fits the LCD's width
+// exactly: "buzzy-" (6) + 4 hex chars (4) + ".local" (6) = 16), so this
+// doubles as the row-1 text for the "WiFi OK" screens instead of the raw
+// (much less memorable) IP address.
+const char *mdnsAddressLine() {
+  static char buf[17];
+  ensureMDNS();
+  snprintf(buf, sizeof(buf), "%s.local", mdnsHostname);
+  return buf;
+}
+
 // ---------- Onboard config webpage (Bridge URL) ----------
 // Served once WiFi connects via Improv. This is what the Improv deviceUrl
 // (http://{LOCAL_IPV4}/setup) points a visitor to -- lets you finish setup
@@ -317,7 +364,7 @@ void onImprovWifiConnected(const char *ssid, const char *password) {
   prefs.putString("ssid", savedSsid);
   prefs.putString("pass", savedPassword);
   Serial.println("Improv: WiFi conectado, credenciales guardadas.");
-  showLines("WiFi OK", WiFi.localIP().toString().c_str());
+  showLines("WiFi OK", mdnsAddressLine());
   startConfigServer();
 }
 
@@ -374,7 +421,7 @@ void runSetupPortal() {
   // reconnects next boot without us tracking ssid/password separately
   // for this path.
 
-  showLines("WiFi OK", WiFi.localIP().toString().c_str());
+  showLines("WiFi OK", mdnsAddressLine());
   delay(800);
 }
 
@@ -659,7 +706,7 @@ void setup() {
     runFirstTimeSetup();
   } else if (forceSetup) {
     startConfigServer();
-    showLines("RECONFIGURAR", WiFi.localIP().toString().c_str());
+    showLines("RECONFIGURAR", mdnsAddressLine());
     delay(2500);
   }
 
@@ -683,6 +730,7 @@ void loop() {
   if (configServerRunning) configServer.handleClient();
 
   ensureWifi();
+  ensureMDNS();
 
   if (now - lastPoll >= POLL_INTERVAL_MS) {
     lastPoll = now;

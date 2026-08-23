@@ -124,7 +124,9 @@ export default function FlashPage() {
               volver a abrirla — por ejemplo si cambia de red, de Mac, del puerto 3000 al 4317
               del plugin, o quiere editar los mensajes de la pantalla — mantén presionado el botón{" "}
               <strong>BOOT</strong> mientras reinicias el dispositivo. Se reconecta al WiFi
-              guardado y reabre su página de configuración, mostrando su IP en el LCD.
+              guardado y reabre su página de configuración, mostrando en el LCD una dirección
+              del tipo <code>buzzy-xxxx.local</code> — ábrela directo en el navegador (en Windows
+              hace falta tener Bonjour instalado; en Mac funciona sin nada extra).
             </p>
           </div>
           <div>
