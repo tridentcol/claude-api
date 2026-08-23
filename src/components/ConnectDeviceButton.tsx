@@ -48,6 +48,12 @@ interface ScreenLabels {
   readyLabel: string;
   compactingLabel: string;
   endedLabel: string;
+  questionFallbackLabel: string;
+  toolBashLabel: string;
+  toolReadLabel: string;
+  toolWriteLabel: string;
+  toolEditLabel: string;
+  toolAskLabel: string;
 }
 
 const DEFAULT_LABELS: ScreenLabels = {
@@ -55,6 +61,12 @@ const DEFAULT_LABELS: ScreenLabels = {
   readyLabel: "LISTO",
   compactingLabel: "COMPACTANDO...",
   endedLabel: "SESION TERMINADA",
+  questionFallbackLabel: "TE NECESITA",
+  toolBashLabel: "BASH",
+  toolReadLabel: "LEYENDO",
+  toolWriteLabel: "ESCRIBIENDO",
+  toolEditLabel: "EDITANDO",
+  toolAskLabel: "PREGUNTA",
 };
 
 function sleep(ms: number): Promise<void> {
@@ -115,6 +127,12 @@ async function finishDeviceConfig(
   params.set("readyLbl", labels.readyLabel);
   params.set("compLbl", labels.compactingLabel);
   params.set("endLbl", labels.endedLabel);
+  params.set("qLbl", labels.questionFallbackLabel);
+  params.set("toolBash", labels.toolBashLabel);
+  params.set("toolRead", labels.toolReadLabel);
+  params.set("toolWrite", labels.toolWriteLabel);
+  params.set("toolEdit", labels.toolEditLabel);
+  params.set("toolAsk", labels.toolAskLabel);
 
   try {
     const saveUrl = deviceUrl.replace(/\/setup\/?$/, "/save");
@@ -398,6 +416,29 @@ export default function ConnectDeviceButton() {
   );
 }
 
+function LabelInput({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className="space-y-1">
+      <label className="block text-xs text-neutral-400">{label}</label>
+      <input
+        type="text"
+        maxLength={16}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
+      />
+    </div>
+  );
+}
+
 function EraseChoiceStep({
   onCancel,
   onContinue,
@@ -408,11 +449,8 @@ function EraseChoiceStep({
   const [erase, setErase] = useState(false);
   const [labels, setLabels] = useState<ScreenLabels>(DEFAULT_LABELS);
 
-  function field(key: keyof ScreenLabels) {
-    return {
-      value: labels[key],
-      onChange: (e: React.ChangeEvent<HTMLInputElement>) => setLabels({ ...labels, [key]: e.target.value }),
-    };
+  function setLabel(key: keyof ScreenLabels, value: string) {
+    setLabels((prev) => ({ ...prev, [key]: value }));
   }
 
   return (
@@ -439,42 +477,28 @@ function EraseChoiceStep({
           Qué muestra la fila de abajo del LCD en cada estado — déjalo así si prefieres lo de siempre (máx.
           16 caracteres). Se guarda apenas conecte al WiFi, sin pasos extra.
         </p>
-        <div className="space-y-1">
-          <label className="block text-xs text-neutral-400">Trabajando (sin herramienta activa)</label>
-          <input
-            type="text"
-            maxLength={16}
-            {...field("workingLabel")}
-            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
-          />
-        </div>
-        <div className="space-y-1">
-          <label className="block text-xs text-neutral-400">Listo</label>
-          <input
-            type="text"
-            maxLength={16}
-            {...field("readyLabel")}
-            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
-          />
-        </div>
-        <div className="space-y-1">
-          <label className="block text-xs text-neutral-400">Compactando</label>
-          <input
-            type="text"
-            maxLength={16}
-            {...field("compactingLabel")}
-            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
-          />
-        </div>
-        <div className="space-y-1">
-          <label className="block text-xs text-neutral-400">Sesión terminada</label>
-          <input
-            type="text"
-            maxLength={16}
-            {...field("endedLabel")}
-            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
-          />
-        </div>
+        <LabelInput label="Trabajando (sin herramienta activa)" value={labels.workingLabel} onChange={(v) => setLabel("workingLabel", v)} />
+        <LabelInput label="Listo" value={labels.readyLabel} onChange={(v) => setLabel("readyLabel", v)} />
+        <LabelInput label="Compactando" value={labels.compactingLabel} onChange={(v) => setLabel("compactingLabel", v)} />
+        <LabelInput label="Sesión terminada" value={labels.endedLabel} onChange={(v) => setLabel("endedLabel", v)} />
+        <LabelInput
+          label="Esperando tu respuesta (sin detalle)"
+          value={labels.questionFallbackLabel}
+          onChange={(v) => setLabel("questionFallbackLabel", v)}
+        />
+      </div>
+
+      <div className="space-y-3 border-t border-neutral-800 pt-4">
+        <p className="text-sm text-neutral-400">Nombre de herramientas comunes mientras trabaja:</p>
+        <LabelInput label="Bash" value={labels.toolBashLabel} onChange={(v) => setLabel("toolBashLabel", v)} />
+        <LabelInput label="Read" value={labels.toolReadLabel} onChange={(v) => setLabel("toolReadLabel", v)} />
+        <LabelInput label="Write" value={labels.toolWriteLabel} onChange={(v) => setLabel("toolWriteLabel", v)} />
+        <LabelInput label="Edit" value={labels.toolEditLabel} onChange={(v) => setLabel("toolEditLabel", v)} />
+        <LabelInput
+          label="AskUserQuestion"
+          value={labels.toolAskLabel}
+          onChange={(v) => setLabel("toolAskLabel", v)}
+        />
       </div>
 
       <div className="flex justify-end gap-3 pt-2 text-sm">

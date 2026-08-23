@@ -124,7 +124,10 @@ export async function POST(req: NextRequest) {
 
     case "question": // PermissionRequest / Notification
       state.status = "question";
-      state.message = str(body.message) ?? "Claude necesita tu atención";
+      // Empty, not a hardcoded Spanish fallback -- the LCD firmware supplies
+      // its own customizable fallback (questionFallbackLabel) when this is
+      // blank, so there's one place to change that text, not two.
+      state.message = str(body.message) ?? "";
       break;
 
     case "ready": // Stop

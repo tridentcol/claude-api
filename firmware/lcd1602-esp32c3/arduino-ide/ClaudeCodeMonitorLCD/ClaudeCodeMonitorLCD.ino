@@ -121,6 +121,22 @@ char workingLabel[17] = "TRABAJANDO";
 char readyLabel[17] = "LISTO";
 char compactingLabel[17] = "COMPACTANDO...";
 char endedLabel[17] = "SESION TERMINADA";
+// Shown for status=="question" when the bridge didn't pass a specific
+// message (previously a hardcoded fallback baked into the bridge itself --
+// src/app/api/hook/route.ts and the plugin's bridge-server.js -- moved here
+// so there's one customizable place for it instead of two hardcoded ones).
+char questionFallbackLabel[17] = "TE NECESITA";
+
+// Re-labels the tool name reported by Claude Code's hooks (currentTool,
+// straight from PreToolUse -- e.g. "Bash", "AskUserQuestion") to something
+// shorter/friendlier, since those raw names show up as-is otherwise. Tools
+// not in this set (resolveToolLabel() below) just show their raw name,
+// same as before.
+char toolBashLabel[17] = "BASH";
+char toolReadLabel[17] = "LEYENDO";
+char toolWriteLabel[17] = "ESCRIBIENDO";
+char toolEditLabel[17] = "EDITANDO";
+char toolAskLabel[17] = "PREGUNTA";
 
 // Fixed-size buffers, not String -- this state gets overwritten every
 // poll, forever, and Arduino String reallocation on a long-running ESP32
@@ -223,11 +239,30 @@ void handleConfigRoot() {
       configField("readyLbl", "Listo", readyLabel, "LISTO", 16) +
       configField("compLbl", "Compactando", compactingLabel, "COMPACTANDO...", 16) +
       configField("endLbl", "Sesion terminada", endedLabel, "SESION TERMINADA", 16) +
+      configField("qLbl", "Esperando respuesta (sin detalle)", questionFallbackLabel, "TE NECESITA", 16) +
+      "<p style='color:#999;font-size:14px;margin-top:20px'>Nombres de herramientas "
+      "(opcional, 16 caracteres):</p>" +
+      configField("toolBash", "Bash", toolBashLabel, "BASH", 16) +
+      configField("toolRead", "Read", toolReadLabel, "LEYENDO", 16) +
+      configField("toolWrite", "Write", toolWriteLabel, "ESCRIBIENDO", 16) +
+      configField("toolEdit", "Edit", toolEditLabel, "EDITANDO", 16) +
+      configField("toolAsk", "AskUserQuestion", toolAskLabel, "PREGUNTA", 16) +
       "<button type='submit' style='padding:12px 24px;background:#22d3ee;"
       "color:#07090c;border:none;border-radius:8px;font-weight:600'>"
       "Guardar</button>"
       "</form></body></html>";
   configServer.send(200, "text/html", html);
+}
+
+// Shared by every label field below -- only overwrites when the form
+// actually supplied a non-empty value, so a partial POST (e.g. just
+// "bridge" from the flashing wizard's auto-configure step) never blanks
+// out the others.
+void saveLabelField(const char *argName, const char *prefsKey, char *buffer, size_t bufferSize) {
+  if (configServer.hasArg(argName) && configServer.arg(argName).length() > 0) {
+    strncpy(buffer, configServer.arg(argName).c_str(), bufferSize - 1);
+    prefs.putString(prefsKey, buffer);
+  }
 }
 
 // Saves whichever fields are present in the request -- both the Bridge-URL
@@ -238,22 +273,16 @@ void handleConfigSave() {
     strncpy(bridgeUrl, configServer.arg("bridge").c_str(), sizeof(bridgeUrl) - 1);
     prefs.putString("bridge", bridgeUrl);
   }
-  if (configServer.hasArg("workLbl") && configServer.arg("workLbl").length() > 0) {
-    strncpy(workingLabel, configServer.arg("workLbl").c_str(), sizeof(workingLabel) - 1);
-    prefs.putString("workLbl", workingLabel);
-  }
-  if (configServer.hasArg("readyLbl") && configServer.arg("readyLbl").length() > 0) {
-    strncpy(readyLabel, configServer.arg("readyLbl").c_str(), sizeof(readyLabel) - 1);
-    prefs.putString("readyLbl", readyLabel);
-  }
-  if (configServer.hasArg("compLbl") && configServer.arg("compLbl").length() > 0) {
-    strncpy(compactingLabel, configServer.arg("compLbl").c_str(), sizeof(compactingLabel) - 1);
-    prefs.putString("compLbl", compactingLabel);
-  }
-  if (configServer.hasArg("endLbl") && configServer.arg("endLbl").length() > 0) {
-    strncpy(endedLabel, configServer.arg("endLbl").c_str(), sizeof(endedLabel) - 1);
-    prefs.putString("endLbl", endedLabel);
-  }
+  saveLabelField("workLbl", "workLbl", workingLabel, sizeof(workingLabel));
+  saveLabelField("readyLbl", "readyLbl", readyLabel, sizeof(readyLabel));
+  saveLabelField("compLbl", "compLbl", compactingLabel, sizeof(compactingLabel));
+  saveLabelField("endLbl", "endLbl", endedLabel, sizeof(endedLabel));
+  saveLabelField("qLbl", "qLbl", questionFallbackLabel, sizeof(questionFallbackLabel));
+  saveLabelField("toolBash", "toolBash", toolBashLabel, sizeof(toolBashLabel));
+  saveLabelField("toolRead", "toolRead", toolReadLabel, sizeof(toolReadLabel));
+  saveLabelField("toolWrite", "toolWrite", toolWriteLabel, sizeof(toolWriteLabel));
+  saveLabelField("toolEdit", "toolEdit", toolEditLabel, sizeof(toolEditLabel));
+  saveLabelField("toolAsk", "toolAsk", toolAskLabel, sizeof(toolAskLabel));
   configServer.send(
       200, "text/html",
       "<!doctype html><html><body style='font-family:-apple-system,sans-serif;"
@@ -509,6 +538,18 @@ void poll() {
   }
 }
 
+// Maps a raw tool name from Claude Code's hooks (currentTool) to a
+// customized label, for the handful of tools common enough to be worth
+// re-labeling. Anything else shows as-is, same as before this existed.
+const char *resolveToolLabel(const char *tool) {
+  if (strcmp(tool, "Bash") == 0) return toolBashLabel;
+  if (strcmp(tool, "Read") == 0) return toolReadLabel;
+  if (strcmp(tool, "Write") == 0) return toolWriteLabel;
+  if (strcmp(tool, "Edit") == 0) return toolEditLabel;
+  if (strcmp(tool, "AskUserQuestion") == 0) return toolAskLabel;
+  return tool;
+}
+
 void draw() {
   char dot = lastPollOk ? '*' : 'x';
 
@@ -518,7 +559,8 @@ void draw() {
 
   char row1[17];
   if (strcmp(status, "question") == 0) {
-    snprintf(row1, sizeof(row1), "%-16.16s", message);
+    const char *questionText = strlen(message) > 0 ? message : questionFallbackLabel;
+    snprintf(row1, sizeof(row1), "%-16.16s", questionText);
   } else if (strcmp(status, "compacting") == 0) {
     snprintf(row1, sizeof(row1), "%-16.16s", compactingLabel);
   } else if (strcmp(status, "ended") == 0) {
@@ -530,7 +572,7 @@ void draw() {
       snprintf(row1, sizeof(row1), "%-16.16s", readyLabel);
     }
   } else { // working
-    const char *toolLabel = strlen(currentTool) > 0 ? currentTool : workingLabel;
+    const char *toolLabel = strlen(currentTool) > 0 ? resolveToolLabel(currentTool) : workingLabel;
     if (contextPct >= 0) {
       snprintf(row1, sizeof(row1), "%-12.12s%3d%%", toolLabel, contextPct);
     } else {
@@ -588,6 +630,12 @@ void setup() {
   prefs.getString("readyLbl", readyLabel).toCharArray(readyLabel, sizeof(readyLabel));
   prefs.getString("compLbl", compactingLabel).toCharArray(compactingLabel, sizeof(compactingLabel));
   prefs.getString("endLbl", endedLabel).toCharArray(endedLabel, sizeof(endedLabel));
+  prefs.getString("qLbl", questionFallbackLabel).toCharArray(questionFallbackLabel, sizeof(questionFallbackLabel));
+  prefs.getString("toolBash", toolBashLabel).toCharArray(toolBashLabel, sizeof(toolBashLabel));
+  prefs.getString("toolRead", toolReadLabel).toCharArray(toolReadLabel, sizeof(toolReadLabel));
+  prefs.getString("toolWrite", toolWriteLabel).toCharArray(toolWriteLabel, sizeof(toolWriteLabel));
+  prefs.getString("toolEdit", toolEditLabel).toCharArray(toolEditLabel, sizeof(toolEditLabel));
+  prefs.getString("toolAsk", toolAskLabel).toCharArray(toolAskLabel, sizeof(toolAskLabel));
 
   bool connected = tryReconnectSavedWifi();
   if (!connected) {
