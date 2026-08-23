@@ -31,7 +31,6 @@ type FlashPhase =
   | { step: "resetting"; attempt: number; maxAttempts: number }
   | { step: "wifi-form"; error?: string }
   | { step: "wifi-connecting" }
-  | { step: "customize-messages"; deviceUrl: string | null }
   | { step: "auto-configuring" }
   | { step: "success"; deviceUrl: string | null; bridgeUrl: string | null }
   | { step: "error"; message: string; canRetryResetOnly?: boolean };
@@ -173,9 +172,14 @@ export default function ConnectDeviceButton() {
   const [ssid, setSsid] = useState("");
   const [password, setPassword] = useState("");
   const sessionRef = useRef<Session | null>(null);
+  // Captured on the pre-flash screen, applied once WiFi connects (see
+  // submitWifi) -- a ref, not state, since nothing needs to re-render off it
+  // in between.
+  const labelsRef = useRef<ScreenLabels>(DEFAULT_LABELS);
 
   function closeAndReset() {
     sessionRef.current = null;
+    labelsRef.current = DEFAULT_LABELS;
     setSsid("");
     setPassword("");
     setPhase({ step: "idle" });
@@ -317,17 +321,15 @@ export default function ConnectDeviceButton() {
       } else if (errorMessage) {
         setPhase({ step: "wifi-form", error: errorMessage });
       } else {
-        setPhase({ step: "customize-messages", deviceUrl });
+        setPhase({ step: "auto-configuring" });
+        const { bridgeUrl } = deviceUrl
+          ? await finishDeviceConfig(deviceUrl, labelsRef.current)
+          : { bridgeUrl: null };
+        setPhase({ step: "success", deviceUrl, bridgeUrl });
       }
     } catch {
       setPhase({ step: "wifi-form", error: "Se perdió la conexión con el dispositivo. Intenta de nuevo." });
     }
-  }
-
-  async function submitLabels(deviceUrl: string | null, labels: ScreenLabels) {
-    setPhase({ step: "auto-configuring" });
-    const { bridgeUrl } = deviceUrl ? await finishDeviceConfig(deviceUrl, labels) : { bridgeUrl: null };
-    setPhase({ step: "success", deviceUrl, bridgeUrl });
   }
 
   if (!supported) {
@@ -351,9 +353,15 @@ export default function ConnectDeviceButton() {
 
       {phase.step !== "idle" && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4">
-          <div className="w-full max-w-sm rounded-lg border border-neutral-800 bg-neutral-950 p-6 text-neutral-100 shadow-xl">
+          <div className="max-h-[85vh] w-full max-w-sm overflow-y-auto rounded-lg border border-neutral-800 bg-neutral-950 p-6 text-neutral-100 shadow-xl">
             {phase.step === "erase-choice" && (
-              <EraseChoiceStep onCancel={closeAndReset} onContinue={startFlashing} />
+              <EraseChoiceStep
+                onCancel={closeAndReset}
+                onContinue={(eraseAll, labels) => {
+                  labelsRef.current = labels;
+                  startFlashing(eraseAll);
+                }}
+              />
             )}
             {phase.step === "flashing" && <FlashingStep percent={phase.percent} label={phase.label} />}
             {phase.step === "resetting" && (
@@ -371,9 +379,6 @@ export default function ConnectDeviceButton() {
               />
             )}
             {phase.step === "wifi-connecting" && <WifiConnectingStep />}
-            {phase.step === "customize-messages" && (
-              <CustomizeMessagesStep onSubmit={(labels) => submitLabels(phase.deviceUrl, labels)} />
-            )}
             {phase.step === "auto-configuring" && <AutoConfiguringStep />}
             {phase.step === "success" && (
               <SuccessStep deviceUrl={phase.deviceUrl} bridgeUrl={phase.bridgeUrl} onClose={closeAndReset} />
@@ -398,11 +403,26 @@ function EraseChoiceStep({
   onContinue,
 }: {
   onCancel: () => void;
-  onContinue: (eraseAll: boolean) => void;
+  onContinue: (eraseAll: boolean, labels: ScreenLabels) => void;
 }) {
   const [erase, setErase] = useState(false);
+  const [labels, setLabels] = useState<ScreenLabels>(DEFAULT_LABELS);
+
+  function field(key: keyof ScreenLabels) {
+    return {
+      value: labels[key],
+      onChange: (e: React.ChangeEvent<HTMLInputElement>) => setLabels({ ...labels, [key]: e.target.value }),
+    };
+  }
+
   return (
-    <div className="space-y-4">
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        onContinue(erase, labels);
+      }}
+      className="space-y-4"
+    >
       <h2 className="text-lg font-semibold">Antes de instalar</h2>
       <label className="flex items-start gap-2 text-sm text-neutral-300">
         <input
@@ -413,19 +433,62 @@ function EraseChoiceStep({
         />
         Borrar el dispositivo antes de instalar (se pierden el WiFi y el Bridge URL guardados)
       </label>
+
+      <div className="space-y-3 border-t border-neutral-800 pt-4">
+        <p className="text-sm text-neutral-400">
+          Qué muestra la fila de abajo del LCD en cada estado — déjalo así si prefieres lo de siempre (máx.
+          16 caracteres). Se guarda apenas conecte al WiFi, sin pasos extra.
+        </p>
+        <div className="space-y-1">
+          <label className="block text-xs text-neutral-400">Trabajando (sin herramienta activa)</label>
+          <input
+            type="text"
+            maxLength={16}
+            {...field("workingLabel")}
+            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
+          />
+        </div>
+        <div className="space-y-1">
+          <label className="block text-xs text-neutral-400">Listo</label>
+          <input
+            type="text"
+            maxLength={16}
+            {...field("readyLabel")}
+            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
+          />
+        </div>
+        <div className="space-y-1">
+          <label className="block text-xs text-neutral-400">Compactando</label>
+          <input
+            type="text"
+            maxLength={16}
+            {...field("compactingLabel")}
+            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
+          />
+        </div>
+        <div className="space-y-1">
+          <label className="block text-xs text-neutral-400">Sesión terminada</label>
+          <input
+            type="text"
+            maxLength={16}
+            {...field("endedLabel")}
+            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
+          />
+        </div>
+      </div>
+
       <div className="flex justify-end gap-3 pt-2 text-sm">
         <button type="button" onClick={onCancel} className="text-neutral-400 hover:text-neutral-200">
           Cancelar
         </button>
         <button
-          type="button"
-          onClick={() => onContinue(erase)}
+          type="submit"
           className="rounded-md bg-cyan-400 px-4 py-2 font-medium text-[#07090c] hover:bg-cyan-300"
         >
           Instalar
         </button>
       </div>
-    </div>
+    </form>
   );
 }
 
@@ -510,76 +573,6 @@ function WifiConnectingStep() {
       <h2 className="text-lg font-semibold">Conectando a la red…</h2>
       <p className="text-sm text-neutral-400">Puede tardar unos segundos.</p>
     </div>
-  );
-}
-
-function CustomizeMessagesStep({ onSubmit }: { onSubmit: (labels: ScreenLabels) => void }) {
-  const [labels, setLabels] = useState<ScreenLabels>(DEFAULT_LABELS);
-
-  function field(key: keyof ScreenLabels) {
-    return {
-      value: labels[key],
-      onChange: (e: React.ChangeEvent<HTMLInputElement>) => setLabels({ ...labels, [key]: e.target.value }),
-    };
-  }
-
-  return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        onSubmit(labels);
-      }}
-      className="space-y-4"
-    >
-      <h2 className="text-lg font-semibold">Personaliza la pantalla</h2>
-      <p className="text-sm text-neutral-400">
-        Qué muestra la fila de abajo del LCD en cada estado — déjalo así si prefieres lo de siempre (máx.
-        16 caracteres).
-      </p>
-      <div className="space-y-3">
-        <div className="space-y-1">
-          <label className="block text-xs text-neutral-400">Trabajando (sin herramienta activa)</label>
-          <input
-            type="text"
-            maxLength={16}
-            {...field("workingLabel")}
-            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
-          />
-        </div>
-        <div className="space-y-1">
-          <label className="block text-xs text-neutral-400">Listo</label>
-          <input
-            type="text"
-            maxLength={16}
-            {...field("readyLabel")}
-            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
-          />
-        </div>
-        <div className="space-y-1">
-          <label className="block text-xs text-neutral-400">Compactando</label>
-          <input
-            type="text"
-            maxLength={16}
-            {...field("compactingLabel")}
-            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
-          />
-        </div>
-        <div className="space-y-1">
-          <label className="block text-xs text-neutral-400">Sesión terminada</label>
-          <input
-            type="text"
-            maxLength={16}
-            {...field("endedLabel")}
-            className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
-          />
-        </div>
-      </div>
-      <div className="flex justify-end pt-2 text-sm">
-        <button type="submit" className="rounded-md bg-cyan-400 px-4 py-2 font-medium text-[#07090c] hover:bg-cyan-300">
-          Continuar
-        </button>
-      </div>
-    </form>
   );
 }
 
