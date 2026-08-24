@@ -144,7 +144,7 @@ static const unsigned long CONFIG_SERVER_WINDOW_MS = 300000;
 // build is available. The partition table already has two ~1.25MB OTA app
 // slots (app0/app1, confirmed by decoding the compiled partitions.bin) --
 // no repartition/full-erase needed for any already-flashed device.
-#define FIRMWARE_VERSION "1.3.15"
+#define FIRMWARE_VERSION "1.3.16"
 static const char *OTA_MANIFEST_URL =
     "https://claude-api-kappa.vercel.app/firmware/claude-code-monitor-lcd.manifest.json";
 static const char *OTA_BIN_URL =
@@ -1102,6 +1102,21 @@ int wifiSignalBars() {
   return 1;
 }
 
+// "2h14m" / "3d05h" / "42m" -- fits the 6 columns freed up on row 0 by
+// keeping "WIFI" right next to its bars instead of spread across the row.
+void formatUptime(char *buf, size_t bufSize) {
+  unsigned long mins = millis() / 60000UL;
+  unsigned long hours = mins / 60;
+  unsigned long days = hours / 24;
+  if (days > 0) {
+    snprintf(buf, bufSize, "%lud%02luh", days, hours % 24);
+  } else if (hours > 0) {
+    snprintf(buf, bufSize, "%luh%02lum", hours, mins % 60);
+  } else {
+    snprintf(buf, bufSize, "%lum", mins);
+  }
+}
+
 // The IP is on row 1 so anyone can get back into /setup from the raw
 // address even where the buzzy-xxxx.local name doesn't resolve (Windows
 // without Bonjour).
@@ -1110,8 +1125,12 @@ void drawNetworkScreen() {
   int level = wifiSignalBars();
   for (int i = 0; i < 5; i++) bars[i] = (i < level) ? (char)0xFF : ' ';
   bars[5] = '\0';
+  char uptime[8];
+  formatUptime(uptime, sizeof(uptime));
+  char rightBlock[11];
+  snprintf(rightBlock, sizeof(rightBlock), "WIFI %s", bars);
   char row0[17];
-  snprintf(row0, sizeof(row0), "%-11s%5s", "WIFI", bars);
+  snprintf(row0, sizeof(row0), "%-6.6s%10s", uptime, rightBlock);
   char row1[17];
   snprintf(row1, sizeof(row1), "IP %s", WiFi.localIP().toString().c_str());
   showLines(row0, row1);
