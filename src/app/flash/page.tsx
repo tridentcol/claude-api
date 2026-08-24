@@ -132,7 +132,9 @@ export default function FlashPage() {
               reconecta al WiFi guardado y reabre su página de configuración, mostrando en el LCD
               una dirección del tipo <code>buzzy-xxxx.local</code> — ábrala directo en el
               navegador (en Windows hace falta tener Bonjour instalado; en Mac funciona sin nada
-              extra).
+              extra). El navegador va a pedir usuario y contraseña — usuario <code>buzzy</code>,
+              contraseña el token del bridge (<code>cat ~/.claude/claude-code-monitor-token</code>{" "}
+              en la Mac que corre el bridge).
             </p>
           </div>
           <div>

@@ -129,7 +129,7 @@ static const unsigned long CONFIG_SERVER_WINDOW_MS = 300000;
 // build is available. The partition table already has two ~1.25MB OTA app
 // slots (app0/app1, confirmed by decoding the compiled partitions.bin) --
 // no repartition/full-erase needed for any already-flashed device.
-#define FIRMWARE_VERSION "1.3.9"
+#define FIRMWARE_VERSION "1.3.10"
 static const char *OTA_MANIFEST_URL =
     "https://claude-api-kappa.vercel.app/firmware/claude-code-monitor-lcd.manifest.json";
 static const char *OTA_BIN_URL =
@@ -434,7 +434,27 @@ String melodyField(const char *name, const char *label, const char *value, const
          "background:#111;color:#eee;border:1px solid #333;border-radius:6px'>";
 }
 
+// Every config-server endpoint needs some proof of already knowing the
+// bridge token, once one is saved -- otherwise anyone on the LAN who
+// reaches this device's IP could read that token straight out of
+// /setup's own HTML (the "token" field's value=...), completely undoing
+// the auth just added to the bridge itself (confirmed as the actual gap
+// -- the whole point of that token is to stop exactly this kind of LAN
+// read). A browser navigating here directly (viewing /setup, clicking
+// "Probar"/"buscar actualizacion") gets a native HTTP Basic Auth prompt;
+// the browser caches and resends it for the rest of that visit. Before a
+// token exists (freshly paired -- the same brief post-pairing window
+// this page was already reachable during before any of this existed),
+// nothing is required at all.
+bool requireConfigAuth() {
+  if (strlen(authToken) == 0) return true;
+  if (configServer.authenticate("buzzy", authToken)) return true;
+  configServer.requestAuthentication(BASIC_AUTH, "Buzzy");
+  return false;
+}
+
 void handleConfigRoot() {
+  if (!requireConfigAuth()) return;
   String html =
       "<!doctype html><html><head><meta name='viewport' "
       "content='width=device-width,initial-scale=1'>"
@@ -515,6 +535,7 @@ void handleConfigRoot() {
 // Responds first so the browser gets a page even though a found update
 // reboots the device moments later.
 void handleOtaCheckRequest() {
+  if (!requireConfigAuth()) return;
   configServer.send(
       200, "text/html",
       "<!doctype html><html><body style='font-family:-apple-system,sans-serif;"
@@ -535,6 +556,7 @@ void handleOtaCheckRequest() {
 // automatic-every-2s blocking, this only ever runs when someone presses
 // the button.
 void handlePreviewSound() {
+  if (!requireConfigAuth()) return;
   if (configServer.hasArg("m")) {
     char buf[128];
     strncpy(buf, configServer.arg("m").c_str(), sizeof(buf) - 1);
@@ -557,8 +579,26 @@ void saveLabelField(const char *argName, const char *prefsKey, char *buffer, siz
 
 // Saves whichever fields are present in the request -- both the Bridge-URL
 // -only POST from the browser's flashing wizard and the full form from this
-// device's own /setup page hit the same handler.
+// device's own /setup page hit the same handler. Auth is special-cased
+// here (not just requireConfigAuth()) because the wizard's POST is a
+// no-cors fetch() -- no-cors mode restricts outgoing headers to a
+// CORS-safelisted set that does NOT include Authorization, so it can't
+// send Basic Auth like a normal browser navigation can. It always sends
+// the current bridge token as the ordinary "token" form field though (the
+// same field this handler saves as the new authToken) -- submitting a
+// value that already matches what's saved is itself proof of knowing it,
+// so that's accepted as authentication too. If the wizard couldn't reach
+// any bridge, it won't have a token to send, and a device that already
+// has one saved will (correctly) refuse the save rather than silently
+// overwrite its Bridge URL for anyone who can merely reach it over the
+// LAN. A direct form submission from /setup's own page doesn't send this
+// either, but DOES carry the Basic Auth the browser already cached from
+// loading that page (requireConfigAuth() below covers that case).
 void handleConfigSave() {
+  bool bodyTokenOk = strlen(authToken) > 0 && configServer.hasArg("token") &&
+                      configServer.arg("token") == authToken;
+  if (!bodyTokenOk && !requireConfigAuth()) return;
+
   if (configServer.hasArg("bridge")) {
     strncpy(bridgeUrl, configServer.arg("bridge").c_str(), sizeof(bridgeUrl) - 1);
     prefs.putString("bridge", bridgeUrl);
