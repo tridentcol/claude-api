@@ -144,7 +144,7 @@ static const unsigned long CONFIG_SERVER_WINDOW_MS = 300000;
 // build is available. The partition table already has two ~1.25MB OTA app
 // slots (app0/app1, confirmed by decoding the compiled partitions.bin) --
 // no repartition/full-erase needed for any already-flashed device.
-#define FIRMWARE_VERSION "1.3.13"
+#define FIRMWARE_VERSION "1.3.15"
 static const char *OTA_MANIFEST_URL =
     "https://claude-api-kappa.vercel.app/firmware/claude-code-monitor-lcd.manifest.json";
 static const char *OTA_BIN_URL =
@@ -221,11 +221,26 @@ char model[32] = "";
 char currentTool[32] = "";
 char message[128] = "";
 int contextPct = -1;
+int inputTokens = -1;
+int outputTokens = -1;
 bool lastPollOk = false;
 
 bool configServerRunning = false;
 bool setupComplete = false;
 bool forceSetup = false;
+
+// ---------- Extra rotating screens ----------
+// The main status screen (project/status/context%) always shows first;
+// these are optional extras that take turns with it every SCREEN_ROTATE_MS
+// while there's an active session (working/ready) -- off by default so a
+// freshly-flashed device behaves exactly as before until someone opts in
+// via /setup. Never shown in place of a state that needs attention
+// (question/compacting/ended) or "no session" -- draw() forces
+// currentScreen back to 0 for those.
+bool screenTokensEnabled = false;
+bool screenNetworkEnabled = false;
+int currentScreen = 0;
+const unsigned long SCREEN_ROTATE_MS = 4000;
 
 // ---------- Dual-core polling ----------
 // The HTTP GET to the bridge (poll(), below) used to run inline in loop() on
@@ -246,6 +261,8 @@ char sharedModel[32] = "";
 char sharedTool[32] = "";
 char sharedMessage[128] = "";
 int sharedContextPct = -1;
+int sharedInputTokens = -1;
+int sharedOutputTokens = -1;
 bool sharedPollOk = false;
 
 // While status stays "question", nudge again periodically instead of
@@ -427,6 +444,17 @@ String percentField(const char *name, const char *label, int value) {
          "border:1px solid #333;border-radius:6px' value='" + String(value) + "'><br>";
 }
 
+// A checkbox field -- HTML only sends the field at all when it's checked,
+// so (unlike configField/percentField) there's no separate "hasArg but
+// empty" case to worry about in the handler: hasArg(name) itself IS the
+// value.
+String checkboxField(const char *name, const char *label, bool checked) {
+  return "<label style='font-size:14px;color:#eee;display:flex;"
+         "align-items:center;gap:8px;margin:10px 0'><input type='checkbox' "
+         "name='" + String(name) + "' value='1'" + (checked ? " checked" : "") +
+         " style='width:18px;height:18px'>" + String(label) + "</label>";
+}
+
 // A sound field: a preset <select> (optionsHtml, caller-supplied <option>
 // tags) + a "Probar" button that plays the CURRENTLY selected value on the
 // real buzzer via /preview-sound (see handlePreviewSound()) + the raw
@@ -518,6 +546,11 @@ void handleConfigRoot() {
       configField("toolWrite", "Write", toolWriteLabel, "ESCRIBIENDO", 16) +
       configField("toolEdit", "Edit", toolEditLabel, "EDITANDO", 16) +
       configField("toolAsk", "AskUserQuestion", toolAskLabel, "PREGUNTA", 16) +
+      "<p style='color:#999;font-size:14px;margin-top:20px'>Pantallas adicionales -- "
+      "rotan cada 4 segundos junto con la de arriba mientras hay una sesion "
+      "trabajando o lista:</p>" +
+      checkboxField("screenTokens", "Tokens y modelo", screenTokensEnabled) +
+      checkboxField("screenNetwork", "Red e IP", screenNetworkEnabled) +
       "<button type='submit' id='saveBtn' style='padding:12px 24px;background:#22d3ee;"
       "color:#07090c;border:none;border-radius:8px;font-weight:600'>"
       "Guardar</button>"
@@ -669,6 +702,13 @@ void handleConfigSave() {
   saveLabelField("toolWrite", "toolWrite", toolWriteLabel, sizeof(toolWriteLabel));
   saveLabelField("toolEdit", "toolEdit", toolEditLabel, sizeof(toolEditLabel));
   saveLabelField("toolAsk", "toolAsk", toolAskLabel, sizeof(toolAskLabel));
+  // Checkboxes: absent from the POST body means unchecked, not "field
+  // omitted" -- see checkboxField()'s comment. Always overwrite, matching
+  // how the browser actually reports form state.
+  screenTokensEnabled = configServer.hasArg("screenTokens");
+  prefs.putBool("scrTok", screenTokensEnabled);
+  screenNetworkEnabled = configServer.hasArg("screenNetwork");
+  prefs.putBool("scrNet", screenNetworkEnabled);
   // The device's own /setup page saves via fetch() and shows a toast
   // in-page instead of navigating here (see handleConfigRoot()'s script);
   // the flashing wizard's POST is a no-cors fetch() that can't read this
@@ -944,6 +984,8 @@ void pollOnce() {
   strlcpy(sharedTool, doc["currentTool"] | "", sizeof(sharedTool));
   strlcpy(sharedMessage, doc["message"] | "", sizeof(sharedMessage));
   sharedContextPct = doc["contextUsedPercent"] | -1;
+  sharedInputTokens = doc["inputTokens"] | -1;
+  sharedOutputTokens = doc["outputTokens"] | -1;
   pollDirty = true;
   xSemaphoreGive(pollMutex);
 }
@@ -968,6 +1010,8 @@ void applyPolledStatus() {
   strlcpy(currentTool, sharedTool, sizeof(currentTool));
   strlcpy(message, sharedMessage, sizeof(message));
   contextPct = sharedContextPct;
+  inputTokens = sharedInputTokens;
+  outputTokens = sharedOutputTokens;
   pollDirty = false;
   xSemaphoreGive(pollMutex);
 
@@ -1007,10 +1051,96 @@ const char *resolveToolLabel(const char *tool) {
   return tool;
 }
 
+// How many screens are in the rotation right now -- 1 (main) plus whichever
+// extras are enabled. Recomputed on every call instead of cached since it
+// only changes when someone edits /setup, which is rare.
+int screenCount() {
+  int n = 1;
+  if (screenTokensEnabled) n++;
+  if (screenNetworkEnabled) n++;
+  return n;
+}
+
+void advanceScreen() {
+  currentScreen = (currentScreen + 1) % screenCount();
+}
+
+// "45231" -> "45k" -- raw token counts don't fit two-per-row otherwise.
+// Rounds rather than truncates so e.g. 999.6k doesn't display as 999k then
+// jump straight to 1000k.
+void formatTokenCount(int tokens, char *buf, size_t bufSize) {
+  if (tokens < 0) {
+    snprintf(buf, bufSize, "?");
+  } else if (tokens < 1000) {
+    snprintf(buf, bufSize, "%d", tokens);
+  } else if (tokens < 1000000) {
+    snprintf(buf, bufSize, "%dk", (tokens + 500) / 1000);
+  } else {
+    snprintf(buf, bufSize, "%dM", (tokens + 500000) / 1000000);
+  }
+}
+
+void drawTokensScreen() {
+  char inBuf[8], outBuf[8];
+  formatTokenCount(inputTokens, inBuf, sizeof(inBuf));
+  formatTokenCount(outputTokens, outBuf, sizeof(outBuf));
+  char row0[17];
+  snprintf(row0, sizeof(row0), "IN %s OUT %s", inBuf, outBuf);
+  char row1[17];
+  snprintf(row1, sizeof(row1), "%-16.16s", strlen(model) > 0 ? model : "?");
+  showLines(row0, row1);
+}
+
+// 1-5 signal bars instead of a raw dBm figure -- friendlier at a glance,
+// same idea as a phone's signal icon.
+int wifiSignalBars() {
+  int rssi = WiFi.RSSI();
+  if (rssi >= -50) return 5;
+  if (rssi >= -60) return 4;
+  if (rssi >= -70) return 3;
+  if (rssi >= -80) return 2;
+  return 1;
+}
+
+// The IP is on row 1 so anyone can get back into /setup from the raw
+// address even where the buzzy-xxxx.local name doesn't resolve (Windows
+// without Bonjour).
+void drawNetworkScreen() {
+  char bars[6];
+  int level = wifiSignalBars();
+  for (int i = 0; i < 5; i++) bars[i] = (i < level) ? (char)0xFF : ' ';
+  bars[5] = '\0';
+  char row0[17];
+  snprintf(row0, sizeof(row0), "%-11s%5s", "WIFI", bars);
+  char row1[17];
+  snprintf(row1, sizeof(row1), "IP %s", WiFi.localIP().toString().c_str());
+  showLines(row0, row1);
+}
+
 void draw() {
+  // Extra screens only ever take a turn while there's an active session --
+  // anything that needs attention (question) or isn't steady-state
+  // (compacting/ended/idle) always shows its own dedicated screen instead,
+  // so rotation can never hide something urgent behind "tokens" or "wifi".
+  bool rotatable = strcmp(status, "working") == 0 || strcmp(status, "ready") == 0;
+  if (!rotatable) currentScreen = 0;
+
+  if (currentScreen > 0) {
+    int idx = currentScreen - 1;
+    if (screenTokensEnabled) {
+      if (idx == 0) { drawTokensScreen(); return; }
+      idx--;
+    }
+    if (screenNetworkEnabled) {
+      if (idx == 0) { drawNetworkScreen(); return; }
+      idx--;
+    }
+    currentScreen = 0; // settings changed mid-rotation -- fall back safely
+  }
+
   char dot = lastPollOk ? '*' : 'x';
 
-  const char *label = strlen(project) > 0 ? project : (strlen(model) > 0 ? model : "claude code");
+  const char *label = strlen(project) > 0 ? project : (strlen(model) > 0 ? model : "Buzzy " FIRMWARE_VERSION);
   char row0[17];
   snprintf(row0, sizeof(row0), "%-15.15s%c", label, dot);
 
@@ -1283,6 +1413,8 @@ void setup() {
   prefs.getString("toolWrite", toolWriteLabel).toCharArray(toolWriteLabel, sizeof(toolWriteLabel));
   prefs.getString("toolEdit", toolEditLabel).toCharArray(toolEditLabel, sizeof(toolEditLabel));
   prefs.getString("toolAsk", toolAskLabel).toCharArray(toolAskLabel, sizeof(toolAskLabel));
+  screenTokensEnabled = prefs.getBool("scrTok", false);
+  screenNetworkEnabled = prefs.getBool("scrNet", false);
 
   bool connected = tryReconnectSavedWifi();
   if (!connected) {
@@ -1331,8 +1463,17 @@ void loop() {
     applyPolledStatus();
   }
 
-  static unsigned long lastOtaCheck = 0;
+  static unsigned long lastScreenRotate = 0;
   unsigned long now = millis();
+  if ((screenTokensEnabled || screenNetworkEnabled) &&
+      (strcmp(status, "working") == 0 || strcmp(status, "ready") == 0) &&
+      now - lastScreenRotate >= SCREEN_ROTATE_MS) {
+    lastScreenRotate = now;
+    advanceScreen();
+    draw();
+  }
+
+  static unsigned long lastOtaCheck = 0;
   if (lastOtaCheck == 0) {
     // First check waits OTA_INITIAL_CHECK_DELAY_MS past boot rather than
     // firing at millis()==(something small), so it can't land inside the
