@@ -3,23 +3,24 @@
 Two different monitors live here, each with its own data source and its
 own firmware:
 
-| | Claude Code Terminal Monitor | claude.ai Usage Monitor |
+| | Buzzy (Claude Code Terminal Monitor) | claude.ai Usage Monitor |
 |---|---|---|
-| Shows | Live terminal status: working/ready/needs-you, project, model, running tool | claude.ai's 5-hour/7-day session window usage % |
+| Shows | Live terminal status: working/ready/needs-you, project, model, running tool, custom sounds | claude.ai's 5-hour/7-day session window usage % |
 | Data source | Your own Mac, over your LAN (a local bridge — see below) | claude.ai's internal usage endpoint, via the deployed web app |
 | Credentials needed | None | Your claude.ai `sessionKey` + Org ID |
 | Sketch | `lcd1602-esp32c3/arduino-ide/ClaudeCodeMonitorLCD/` | `lcd1602-esp32c3/src/main.cpp`, `oled-esp32c3/`, `tft-esp32c3/` (PlatformIO) |
-| Easiest setup | [Flash from your browser](#claude-code-terminal-monitor--easiest-setup) + the [Claude Code plugin](../claude-code-monitor-plugin/) | See [claude.ai credentials](#claudeai-credentials) below |
+| Easiest setup | [Flash from your browser](#buzzy--easiest-setup) + the [Claude Code plugin](../claude-code-monitor-plugin/) | See [claude.ai credentials](#claudeai-credentials) below |
 
-## Claude Code Terminal Monitor — easiest setup
+## Buzzy — easiest setup
 
 No Arduino IDE, no manual `~/.claude/settings.json` editing:
 
 1. **Flash the firmware from your browser** — no software to install. Open
    your deployed web app's `/flash` page (Chrome or Edge on desktop; Web
-   Serial isn't available on Safari or mobile), connect the ESP32 by USB,
-   click **Connect**. The bill of materials and wiring are the same as the
-   LCD 16×2 variant below.
+   Serial isn't available on Safari or mobile — including all iOS browsers,
+   which are all WebKit-based regardless of what they're called), connect
+   the ESP32 by USB, click **Connect**. The bill of materials and wiring
+   are the same as the LCD 16×2 variant below.
 2. **Install the bridge as a Claude Code plugin** on the Mac that runs
    Claude Code — see [`claude-code-monitor-plugin/README.md`](../claude-code-monitor-plugin/README.md):
    ```
@@ -30,14 +31,75 @@ No Arduino IDE, no manual `~/.claude/settings.json` editing:
    every hook it needs — nothing to hand-edit. (Prefer running the repo's
    own `npm run dev` instead? The device works the same way against
    `http://<your-mac-ip>:3000` — see `src/app/api/hook/route.ts`.)
-3. On first boot the device opens its own WiFi network
-   (`ClaudeCodeMonitor-Setup`) — connect from your phone, pick your WiFi,
-   and set **Bridge URL** to `http://<your-mac-ip>:4317` (plugin) or `:3000`
-   (`npm run dev`). Find your Mac's LAN IP with `ipconfig getifaddr en0`.
+3. **The same browser tab configures WiFi and everything else**, all over
+   the USB cable (the [Improv Wi-Fi](https://www.improv-wifi.com/) protocol)
+   — no phone, no separate access point. It scans for nearby networks, lets
+   you pick screen messages and buzzer sounds from presets (or write your
+   own), and auto-detects the Bridge URL from whichever bridge is running
+   locally. There used to be a phone-based WiFi captive-portal fallback if
+   USB pairing failed; it was removed (2026-08-24) after confirming it was
+   a completely open access point with zero authentication on its own
+   config page — a real way for anyone on the same WiFi to steal the
+   bridge token below. If USB pairing doesn't succeed, the device just
+   waits indefinitely and you retry `/flash`.
 
 Prefer building from source in Arduino IDE instead of the browser flasher?
 Open `lcd1602-esp32c3/arduino-ide/ClaudeCodeMonitorLCD/ClaudeCodeMonitorLCD.ino`
 directly — same code the browser flasher's binary is built from.
+
+### Reconfiguring later (new WiFi, new Mac, new messages/sounds)
+
+Once WiFi + Bridge URL are saved, the onboard config page (`/setup`) is
+normally closed. To reopen it: plug in the USB cable with your hands off
+any button, then — as soon as it's connected, not before — press and hold
+**BOOT** for about 3 seconds (holding it *during* the reset itself puts the
+ESP32's ROM in flashing mode instead, and the sketch never runs at all).
+The screen shows an mDNS address like `buzzy-xxxx.local` for a couple
+seconds before returning to normal status — open that address's `/setup`
+path in any browser on the same network (Windows needs Bonjour installed;
+macOS/iOS/Linux resolve `.local` out of the box). It'll ask for a username
+and password — any username, and the password is the bridge token: run
+`cat ~/.claude/claude-code-monitor-token` on the Mac running the bridge.
+
+### Bridge authentication
+
+Both bridge implementations (the plugin's `bridge-server.js` and
+`src/app/api/hook/route.ts`) require a bearer token on every
+`GET`/`POST /api/hook` — otherwise anyone on the same LAN could read live
+Claude Code activity (current tool, file paths, commands) or inject fake
+status. The token is a random 48-hex-character value, generated
+automatically on first use into `~/.claude/claude-code-monitor-token`, and
+the `/flash` wizard picks it up on its own during pairing — nothing to
+type. The device's own `/setup`/`/save`/`/preview-sound`/`/ota-check`
+endpoints require the same token as an HTTP Basic Auth password once one
+is saved, so it can't just be read back out of that page by anyone who
+finds the device's IP.
+
+### OTA updates
+
+The board's partition table has two OTA app slots, so firmware updates
+don't need USB after the first flash. The device checks the deployed
+manifest for a newer version 20s after boot and every 6h after that; if
+found, it downloads and flashes automatically, showing progress on the
+LCD. It calls `esp_ota_mark_app_valid_cancel_rollback()` once a boot
+reaches steady state, which should make the bootloader roll back a build
+that can't get that far — confirmed live for a normal successful update,
+not yet deliberately tested against a broken one. Trigger a check
+immediately instead of waiting: open `/setup` (see above) and click
+"buscar actualizacion ahora".
+
+### Multiple concurrent Claude Code sessions
+
+The bridge tracks state per-project (keyed by the session's working
+directory), not as one global status — so running several Claude Code
+sessions on the same Mac at once doesn't have them clobber each other.
+By default a device shows whichever session posted most recently; to pin
+one device to a specific project, set "Proyecto a monitorear" on `/setup`
+or the `/flash` wizard to that project's folder name. No match yet (or
+not recently) shows a customizable "sin sesión" message instead of stale
+data from a different project.
+
+### Building from source
 
 **Required one-line patch to the "Improv WiFi Library" dependency** (confirmed
 2026-08-23, not yet upstreamed): stock `ImprovWiFiLibrary.cpp`'s
