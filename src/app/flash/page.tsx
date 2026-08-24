@@ -131,9 +131,10 @@ export default function FlashPage() {
               botón <strong>BOOT</strong> unos 3 segundos. (No lo mantenga presionado mientras
               conecta el cable — eso fuerza modo de flasheo y el firmware nunca arranca.) Se
               reconecta al WiFi guardado y reabre su página de configuración, mostrando en el LCD
-              una dirección del tipo <code>buzzy-xxxx.local</code> — ábrala directo en el
-              navegador (en Windows hace falta tener Bonjour instalado; en Mac funciona sin nada
-              extra). El navegador va a pedir usuario y contraseña — usuario <code>buzzy</code>,
+              una dirección del tipo <code>buzzy-xxxx.local</code> y, unos segundos después, su IP
+              cruda — abra la que le resuelva en el navegador (en Windows hace falta tener Bonjour
+              instalado para la primera; en Mac funciona sin nada extra, y la IP siempre sirve como
+              respaldo). El navegador va a pedir usuario y contraseña — usuario <code>buzzy</code>,
               contraseña el token del bridge.
             </p>
             <BridgeTokenReveal />

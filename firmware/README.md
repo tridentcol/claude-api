@@ -54,12 +54,14 @@ normally closed. To reopen it: plug in the USB cable with your hands off
 any button, then — as soon as it's connected, not before — press and hold
 **BOOT** for about 3 seconds (holding it *during* the reset itself puts the
 ESP32's ROM in flashing mode instead, and the sketch never runs at all).
-The screen shows an mDNS address like `buzzy-xxxx.local` for a couple
-seconds before returning to normal status — open that address's `/setup`
-path in any browser on the same network (Windows needs Bonjour installed;
-macOS/iOS/Linux resolve `.local` out of the box). It'll ask for a username
-and password — any username, and the password is the bridge token: run
-`cat ~/.claude/claude-code-monitor-token` on the Mac running the bridge.
+The screen shows an mDNS address like `buzzy-xxxx.local`, then its raw IP
+right after (a couple seconds each) before returning to normal status —
+open whichever one resolves for you at the `/setup` path (Windows needs
+Bonjour installed to use the `.local` name; macOS/iOS/Linux resolve it out
+of the box, but the IP always works as a fallback). It'll ask for a
+username and password — any username, and the password is the bridge
+token: run `cat ~/.claude/claude-code-monitor-token` on the Mac running
+the bridge (or reveal it from `/flash`'s troubleshooting section).
 
 ### Bridge authentication
 

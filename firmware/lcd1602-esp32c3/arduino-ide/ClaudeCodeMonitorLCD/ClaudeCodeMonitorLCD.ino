@@ -144,7 +144,7 @@ static const unsigned long CONFIG_SERVER_WINDOW_MS = 300000;
 // build is available. The partition table already has two ~1.25MB OTA app
 // slots (app0/app1, confirmed by decoding the compiled partitions.bin) --
 // no repartition/full-erase needed for any already-flashed device.
-#define FIRMWARE_VERSION "1.3.12"
+#define FIRMWARE_VERSION "1.3.13"
 static const char *OTA_MANIFEST_URL =
     "https://claude-api-kappa.vercel.app/firmware/claude-code-monitor-lcd.manifest.json";
 static const char *OTA_BIN_URL =
@@ -1289,7 +1289,13 @@ void setup() {
     runFirstTimeSetup();
   } else if (forceSetup) {
     startConfigServer();
+    // The .local name needs Bonjour installed to resolve on Windows (Mac
+    // and most Linux desktops have the equivalent built in) -- show the
+    // raw IP right after it so a Windows user without Bonjour still has a
+    // way in, instead of being stuck with an address that won't resolve.
     showLines("RECONFIGURAR", mdnsAddressLine());
+    delay(2500);
+    showLines("RECONFIGURAR", WiFi.localIP().toString().c_str());
     delay(2500);
   }
 
