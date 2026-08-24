@@ -298,6 +298,31 @@ const server = http.createServer((req, res) => {
   send(res, 404, { ok: false, error: "not found" });
 });
 
-server.listen(PORT, "0.0.0.0", () => {
+// Every open Claude Code session declares this monitor with "when":
+// "always", so with more than one session running, only one instance can
+// hold the port at a time -- that's fine, since the whole point of the
+// bridge is a single shared instance every session's hook-forward.sh POSTs
+// into. Rather than treat losing that race as a failure, keep retrying in
+// the background: if the instance currently holding the port ever exits
+// (e.g. its session closes), this one automatically claims the port on its
+// next attempt and starts serving, with no user action needed.
+const PORT_RETRY_MS = 15_000;
+
+function listen() {
+  server.listen(PORT, "0.0.0.0");
+}
+
+server.on("error", (err) => {
+  if (err.code === "EADDRINUSE") {
+    console.log(`[claude-code-monitor] port ${PORT} already in use -- another session's bridge is serving it; will retry every ${PORT_RETRY_MS / 1000}s in case it becomes free`);
+    setTimeout(listen, PORT_RETRY_MS);
+    return;
+  }
+  throw err;
+});
+
+server.on("listening", () => {
   console.log(`[claude-code-monitor] bridge listening on http://0.0.0.0:${PORT}/api/hook`);
 });
+
+listen();
