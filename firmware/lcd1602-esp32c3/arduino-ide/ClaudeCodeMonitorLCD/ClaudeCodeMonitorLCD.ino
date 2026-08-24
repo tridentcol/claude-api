@@ -129,7 +129,7 @@ static const unsigned long CONFIG_SERVER_WINDOW_MS = 300000;
 // build is available. The partition table already has two ~1.25MB OTA app
 // slots (app0/app1, confirmed by decoding the compiled partitions.bin) --
 // no repartition/full-erase needed for any already-flashed device.
-#define FIRMWARE_VERSION "1.3.5"
+#define FIRMWARE_VERSION "1.3.6"
 static const char *OTA_MANIFEST_URL =
     "https://claude-api-kappa.vercel.app/firmware/claude-code-monitor-lcd.manifest.json";
 static const char *OTA_BIN_URL =
@@ -382,6 +382,28 @@ String percentField(const char *name, const char *label, int value) {
          "border:1px solid #333;border-radius:6px' value='" + String(value) + "'><br>";
 }
 
+// A sound field: a preset <select> (optionsHtml, caller-supplied <option>
+// tags) + a "Probar" button that plays the CURRENTLY selected value on the
+// real buzzer via /preview-sound (see handlePreviewSound()) + the raw
+// "freq:ms" text input, hidden unless "Personalizado..." is picked or the
+// saved value doesn't match any preset. The shared <script> block at the
+// bottom of handleConfigRoot() wires onMelSel()/testMel() and does the
+// once-on-load "does this match a preset" check.
+String melodyField(const char *name, const char *label, const char *value, const char *optionsHtml) {
+  return "<label style='font-size:13px;color:#aaa'>" + String(label) + "</label><br>"
+         "<div style='display:flex;gap:8px'>"
+         "<select id='" + String(name) + "_sel' onchange='onMelSel(\"" + String(name) + "\")' "
+         "style='flex:1;padding:10px;margin:8px 0;background:#111;color:#eee;"
+         "border:1px solid #333;border-radius:6px'>" + String(optionsHtml) +
+         "<option value='custom'>Personalizado…</option></select>"
+         "<button type='button' onclick='testMel(\"" + String(name) + "\")' "
+         "style='padding:10px 14px;margin:8px 0;background:#222;color:#eee;"
+         "border:1px solid #333;border-radius:6px'>▶</button></div>"
+         "<input id='" + String(name) + "' name='" + String(name) + "' maxlength='127' value='" +
+         String(value) + "' style='display:none;width:100%;padding:10px;margin:8px 0;"
+         "background:#111;color:#eee;border:1px solid #333;border-radius:6px'>";
+}
+
 void handleConfigRoot() {
   String html =
       "<!doctype html><html><head><meta name='viewport' "
@@ -405,11 +427,23 @@ void handleConfigRoot() {
       configField("endLbl", "Sesion terminada", endedLabel, "SESION TERMINADA", 16) +
       configField("qLbl", "Esperando respuesta (sin detalle)", questionFallbackLabel, "TE NECESITA", 16) +
       configField("idleLbl", "Sin sesion (con filtro de proyecto)", idleLabel, "SIN SESION", 16) +
-      "<p style='color:#999;font-size:14px;margin-top:20px'>Sonidos -- notas 'frecuencia:milisegundos' "
-      "separadas por coma, frecuencia 0 es silencio. Ej: 659:90,0:30,880:90</p>" +
-      configField("workMel", "Trabajando", workingMelody, "880:40", 127) +
-      configField("readyMel", "Listo", readyMelody, "659:90,0:30,880:90,0:30,1319:250", 127) +
-      configField("qMel", "Esperando respuesta", questionMelody, "880:80,0:50,659:80,0:50,880:80,0:50,659:80", 127) +
+      "<p style='color:#999;font-size:14px;margin-top:20px'>Sonidos -- elige uno y dale a "
+      "&#9654; para escucharlo (en el buzzer real), o 'Personalizado...' para escribir el tuyo.</p>" +
+      melodyField("workMel", "Trabajando", workingMelody,
+          "<option value='880:40'>Corto</option>"
+          "<option value='880:30,0:20,880:30'>Doble corto</option>"
+          "<option value='440:40'>Grave</option>"
+          "<option value='0:1'>Silencio</option>") +
+      melodyField("readyMel", "Listo", readyMelody,
+          "<option value='659:90,0:30,880:90,0:30,1319:250'>Carrillón</option>"
+          "<option value='880:80,0:60,880:120'>Doble beep</option>"
+          "<option value='1319:100,0:20,880:100,0:20,659:200'>Descendente</option>"
+          "<option value='880:150'>Simple</option>") +
+      melodyField("qMel", "Esperando respuesta", questionMelody,
+          "<option value='880:80,0:50,659:80,0:50,880:80,0:50,659:80'>Alerta</option>"
+          "<option value='1047:100,0:80,1047:100,0:80,1047:200'>Triple beep</option>"
+          "<option value='659:150,0:30,880:150,0:30,659:150,0:30,880:150'>Sirena</option>"
+          "<option value='1047:50,0:30,1047:50,0:30,1047:50,0:30,1047:50,0:30,1047:150'>Urgente</option>") +
       percentField("volume", "Volumen (0-100 -- no hay potenciometro, esto escala el PWM)", buzzerVolume) +
       "<p style='color:#999;font-size:14px;margin-top:20px'>Nombres de herramientas "
       "(opcional, 16 caracteres):</p>" +
@@ -424,7 +458,24 @@ void handleConfigRoot() {
       "</form>"
       "<p style='margin-top:24px;font-size:12px;color:#666'>Firmware v" FIRMWARE_VERSION
       " -- <a href='/ota-check' style='color:#22d3ee'>buscar actualizacion ahora</a>"
-      "</p></body></html>";
+      "</p>"
+      // Wires melodyField()'s selects/buttons: picking a preset copies its
+      // value into the paired hidden text input (still what actually gets
+      // submitted); "Personalizado..." reveals that input instead. On load,
+      // each select is pre-set to match the saved value, or to "custom"
+      // (revealing the input) if it doesn't match any preset.
+      "<script>"
+      "function onMelSel(n){var s=document.getElementById(n+'_sel');var i=document.getElementById(n);"
+      "if(s.value==='custom'){i.style.display='block';}else{i.value=s.value;i.style.display='none';}}"
+      "function testMel(n){var i=document.getElementById(n);"
+      "fetch('/preview-sound?m='+encodeURIComponent(i.value));}"
+      "window.addEventListener('load',function(){"
+      "['workMel','readyMel','qMel'].forEach(function(n){"
+      "var s=document.getElementById(n+'_sel');var i=document.getElementById(n);var f=false;"
+      "for(var j=0;j<s.options.length;j++){if(s.options[j].value===i.value){s.value=i.value;f=true;break;}}"
+      "if(!f){s.value='custom';i.style.display='block';}});});"
+      "</script>"
+      "</body></html>";
   configServer.send(200, "text/html", html);
 }
 
@@ -442,6 +493,24 @@ void handleOtaCheckRequest() {
       "pasa nada mas.</p></body></html>");
   delay(150); // let the response above actually flush first
   checkForOtaUpdate();
+}
+
+// Plays a "freq:ms" string on the real buzzer immediately -- the ▶ button
+// next to each melodyField() select. Takes the value straight from the
+// form field (?m=...), not the saved workingMelody/readyMelody/
+// questionMelody globals, so previewing works before hitting Guardar too.
+// Bounded, human-triggered, sub-second blocking (playMelody() itself) is
+// fine here, same as OTA's "Actualizando..." -- unlike poll()'s old
+// automatic-every-2s blocking, this only ever runs when someone presses
+// the button.
+void handlePreviewSound() {
+  if (configServer.hasArg("m")) {
+    char buf[128];
+    strncpy(buf, configServer.arg("m").c_str(), sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
+    playMelody(buf);
+  }
+  configServer.send(204, "text/plain", "");
 }
 
 // Shared by every label field below -- only overwrites when the form
@@ -503,6 +572,7 @@ void startConfigServer() {
   configServer.on("/setup", HTTP_GET, handleConfigRoot);
   configServer.on("/save", HTTP_POST, handleConfigSave);
   configServer.on("/ota-check", HTTP_GET, handleOtaCheckRequest);
+  configServer.on("/preview-sound", HTTP_GET, handlePreviewSound);
   configServer.begin();
   configServerRunning = true;
 }

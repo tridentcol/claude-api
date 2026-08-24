@@ -95,6 +95,66 @@ const DEFAULT_LABELS: ScreenLabels = {
   buzzerVolume: "80",
 };
 
+// Curated options for MelodyField's <select> below -- picking one just
+// writes its .value into the same ScreenLabels field a raw "freq:ms" string
+// would (see workingMelody etc. above), so the firmware needs no separate
+// concept of "preset vs custom". "Personalizado..." reveals the raw text
+// input for anyone who wants full control instead of picking from here.
+const MELODY_PRESETS: Record<"working" | "ready" | "question", { label: string; value: string }[]> = {
+  working: [
+    { label: "Corto", value: "880:40" },
+    { label: "Doble corto", value: "880:30,0:20,880:30" },
+    { label: "Grave", value: "440:40" },
+    { label: "Silencio", value: "0:1" },
+  ],
+  ready: [
+    { label: "Carrillón", value: "659:90,0:30,880:90,0:30,1319:250" },
+    { label: "Doble beep", value: "880:80,0:60,880:120" },
+    { label: "Descendente", value: "1319:100,0:20,880:100,0:20,659:200" },
+    { label: "Simple", value: "880:150" },
+  ],
+  question: [
+    { label: "Alerta", value: "880:80,0:50,659:80,0:50,880:80,0:50,659:80" },
+    { label: "Triple beep", value: "1047:100,0:80,1047:100,0:80,1047:200" },
+    { label: "Sirena", value: "659:150,0:30,880:150,0:30,659:150,0:30,880:150" },
+    { label: "Urgente", value: "1047:50,0:30,1047:50,0:30,1047:50,0:30,1047:50,0:30,1047:150" },
+  ],
+};
+
+// Plays a "freq:ms,freq:ms,..." melody string right in the browser via a
+// square-wave oscillator -- the same waveform shape the buzzer's PWM
+// produces, so this is a reasonably accurate preview of what the physical
+// device will actually sound like, without needing it connected.
+function playMelodyPreview(melody: string) {
+  try {
+    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ctx = new Ctx();
+    const gain = ctx.createGain();
+    gain.gain.value = 0.12;
+    gain.connect(ctx.destination);
+    let t = ctx.currentTime;
+    for (const token of melody.split(",")) {
+      const [freqStr, durStr] = token.split(":");
+      const freq = Number(freqStr);
+      const dur = Number(durStr) / 1000;
+      if (!Number.isFinite(freq) || !Number.isFinite(dur) || dur <= 0) continue;
+      if (freq > 0) {
+        const osc = ctx.createOscillator();
+        osc.type = "square";
+        osc.frequency.value = freq;
+        osc.connect(gain);
+        osc.start(t);
+        osc.stop(t + dur);
+      }
+      t += dur;
+    }
+    const totalMs = (t - ctx.currentTime) * 1000 + 200;
+    setTimeout(() => ctx.close(), totalMs);
+  } catch {
+    // ignore -- preview is a nice-to-have, never block the actual config
+  }
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -558,6 +618,70 @@ function LabelInput({
   );
 }
 
+// A preset dropdown + "▶" preview button for one sound, with the raw
+// "freq:ms" editor only shown once "Personalizado..." is picked -- keeps
+// the common case (pick one, done) from ever showing the encoding format.
+function MelodyField({
+  stateKey,
+  label,
+  value,
+  onChange,
+}: {
+  stateKey: "working" | "ready" | "question";
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const presets = MELODY_PRESETS[stateKey];
+  const isPreset = presets.some((p) => p.value === value);
+  const [showCustom, setShowCustom] = useState(!isPreset);
+
+  return (
+    <div className="space-y-1">
+      <label className="block text-xs text-neutral-400">{label}</label>
+      <div className="flex gap-2">
+        <select
+          value={showCustom ? "custom" : value}
+          onChange={(e) => {
+            if (e.target.value === "custom") {
+              setShowCustom(true);
+            } else {
+              setShowCustom(false);
+              onChange(e.target.value);
+            }
+          }}
+          className="flex-1 rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
+        >
+          {presets.map((p) => (
+            <option key={p.value} value={p.value}>
+              {p.label}
+            </option>
+          ))}
+          <option value="custom">Personalizado…</option>
+        </select>
+        <button
+          type="button"
+          onClick={() => playMelodyPreview(value)}
+          title="Escuchar"
+          className="rounded-md border border-neutral-700 px-3 text-sm text-neutral-300 transition hover:border-cyan-400 hover:text-cyan-300"
+        >
+          ▶
+        </button>
+      </div>
+      {showCustom && (
+        <input
+          type="text"
+          maxLength={127}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder="659:90,0:30,880:90"
+          className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
+        />
+      )}
+    </div>
+  );
+}
+
 function EraseChoiceStep({
   onCancel,
   onContinue,
@@ -627,27 +751,26 @@ function EraseChoiceStep({
 
       <div className="space-y-3 border-t border-neutral-800 pt-4">
         <p className="text-sm text-neutral-400">
-          Sonidos — notas &quot;frecuencia:milisegundos&quot; separadas por coma, frecuencia 0 es
-          silencio. Ej: <code className="text-neutral-300">659:90,0:30,880:90</code>. Notas comunes (Hz):
-          A4=440 C5=523 E5=659 G5=784 A5=880 C6=1047 E6=1319 G6=1568.
+          Sonidos — elige uno y dale a ▶ para escucharlo, o &quot;Personalizado…&quot; para escribir el
+          tuyo (notas &quot;frecuencia:milisegundos&quot; separadas por coma).
         </p>
-        <LabelInput
+        <MelodyField
+          stateKey="working"
           label="Trabajando"
           value={labels.workingMelody}
           onChange={(v) => setLabel("workingMelody", v)}
-          maxLength={127}
         />
-        <LabelInput
+        <MelodyField
+          stateKey="ready"
           label="Listo"
           value={labels.readyMelody}
           onChange={(v) => setLabel("readyMelody", v)}
-          maxLength={127}
         />
-        <LabelInput
+        <MelodyField
+          stateKey="question"
           label="Esperando tu respuesta"
           value={labels.questionMelody}
           onChange={(v) => setLabel("questionMelody", v)}
-          maxLength={127}
         />
         <div className="space-y-1">
           <label className="block text-xs text-neutral-400">
