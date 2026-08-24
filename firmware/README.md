@@ -101,6 +101,24 @@ or the `/flash` wizard to that project's folder name. No match yet (or
 not recently) shows a customizable "sin sesión" message instead of stale
 data from a different project.
 
+### Extra rotating screens
+
+The main screen (project/status + context %) always shows first. Two
+optional extras take turns with it every 4 seconds, but only while a
+session is actively working or ready — anything that needs your attention
+(a question) or isn't steady-state (compacting/ended/no session) always
+keeps its own dedicated screen instead of rotating. Turn them on from
+`/setup` (off by default):
+
+- **Tokens y modelo** — input/output token counts and the model's display
+  name. Requires the optional statusLine step in the
+  [plugin's README](../claude-code-monitor-plugin/README.md) ("token/cost/
+  context % numbers"); without it this screen just shows `?` since that
+  data never arrives any other way.
+- **Red e IP** — a 5-bar WiFi signal indicator, device uptime, and the
+  raw IP (handy to get back into `/setup` without the BOOT-reconfigure
+  dance above).
+
 ### Building from source
 
 **Required one-line patch to the "Improv WiFi Library" dependency** (confirmed

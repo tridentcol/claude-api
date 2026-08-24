@@ -46,10 +46,11 @@ endpoint an external device needs to poll.
 ## Optional: token/cost/context % numbers
 
 Plugins can ship hooks but — as of this writing — not a `statusLine`, and
-token/cost/context-window figures only ever arrive via the statusLine
-payload. Without this step you still get project/model/tool/status
-transitions (working, ready, needs-you, compacting) for free; add this to
-get the numbers too. In your own `~/.claude/settings.json`:
+model name and token/cost/context-window figures only ever arrive via the
+statusLine payload (they're not in the hook JSON hook-forward.sh reads).
+Without this step you still get project/tool/status transitions (working,
+ready, needs-you, compacting) for free; add this to get the rest. In your
+own `~/.claude/settings.json`:
 
 ```json
 {

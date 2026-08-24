@@ -70,6 +70,8 @@ interface ScreenLabels {
   readyMelody: string;
   questionMelody: string;
   buzzerVolume: string;
+  screenTokensEnabled: boolean;
+  screenNetworkEnabled: boolean;
 }
 
 const DEFAULT_LABELS: ScreenLabels = {
@@ -94,6 +96,9 @@ const DEFAULT_LABELS: ScreenLabels = {
   // No physical volume knob on this board -- the firmware scales the
   // buzzer's PWM duty cycle instead. See playMelody()'s comment.
   buzzerVolume: "80",
+  // Off by default -- opt-in extra screens that rotate with the main one.
+  screenTokensEnabled: false,
+  screenNetworkEnabled: false,
 };
 
 // Curated options for MelodyField's <select> below -- picking one just
@@ -256,6 +261,12 @@ async function finishDeviceConfig(
   params.set("toolWrite", labels.toolWriteLabel);
   params.set("toolEdit", labels.toolEditLabel);
   params.set("toolAsk", labels.toolAskLabel);
+  // Checkboxes, not text fields -- the device's hasArg()-based check means
+  // presence (any value) is "checked", so these are only set at all when
+  // true, matching how an unchecked HTML checkbox is simply absent from a
+  // real form POST (see ClaudeCodeMonitorLCD.ino's checkboxField comment).
+  if (labels.screenTokensEnabled) params.set("screenTokens", "1");
+  if (labels.screenNetworkEnabled) params.set("screenNetwork", "1");
 
   try {
     const saveUrl = deviceUrl.replace(/\/setup\/?$/, "/save");
@@ -669,7 +680,7 @@ function EraseChoiceStep({
   const [erase, setErase] = useState(false);
   const [labels, setLabels] = useState<ScreenLabels>(DEFAULT_LABELS);
 
-  function setLabel(key: keyof ScreenLabels, value: string) {
+  function setLabel<K extends keyof ScreenLabels>(key: K, value: ScreenLabels[K]) {
     setLabels((prev) => ({ ...prev, [key]: value }));
   }
 
@@ -761,6 +772,30 @@ function EraseChoiceStep({
             onChange={(e) => setLabel("buzzerVolume", e.target.value)}
             className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm outline-none focus:border-cyan-400"
           />
+        </div>
+        <div className="space-y-2">
+          <p className="text-xs text-neutral-400">
+            Pantallas adicionales — rotan cada 4s junto con la principal mientras hay una sesión
+            trabajando o lista:
+          </p>
+          <label className="flex items-center gap-2 text-sm text-neutral-200">
+            <input
+              type="checkbox"
+              checked={labels.screenTokensEnabled}
+              onChange={(e) => setLabel("screenTokensEnabled", e.target.checked)}
+              className="h-4 w-4"
+            />
+            Tokens y modelo
+          </label>
+          <label className="flex items-center gap-2 text-sm text-neutral-200">
+            <input
+              type="checkbox"
+              checked={labels.screenNetworkEnabled}
+              onChange={(e) => setLabel("screenNetworkEnabled", e.target.checked)}
+              className="h-4 w-4"
+            />
+            Red e IP
+          </label>
         </div>
       </div>
 
