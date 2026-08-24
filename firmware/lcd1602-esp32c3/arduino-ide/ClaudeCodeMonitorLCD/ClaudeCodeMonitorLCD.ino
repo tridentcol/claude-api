@@ -144,7 +144,7 @@ static const unsigned long CONFIG_SERVER_WINDOW_MS = 300000;
 // build is available. The partition table already has two ~1.25MB OTA app
 // slots (app0/app1, confirmed by decoding the compiled partitions.bin) --
 // no repartition/full-erase needed for any already-flashed device.
-#define FIRMWARE_VERSION "1.3.11"
+#define FIRMWARE_VERSION "1.3.12"
 static const char *OTA_MANIFEST_URL =
     "https://claude-api-kappa.vercel.app/firmware/claude-code-monitor-lcd.manifest.json";
 static const char *OTA_BIN_URL =
@@ -478,7 +478,7 @@ void handleConfigRoot() {
       "color:#eee;padding:2rem;max-width:420px;margin:0 auto'>"
       "<h2 style='color:#22d3ee'>Buzzy</h2>"
       "<p style='color:#999;font-size:14px'>WiFi conectado. Un ultimo dato:</p>"
-      "<form method='POST' action='/save'>" +
+      "<form id='cfgForm' method='POST' action='/save'>" +
       configField("bridge", "Bridge URL (IP local de tu Mac)", bridgeUrl, "http://192.168.1.50:4317", 127) +
       configField("token", "Token del bridge (se autocompleta al flashear)", authToken, "", 79) +
       "<p style='color:#999;font-size:14px;margin-top:20px'>Solo si corres varias "
@@ -518,23 +518,45 @@ void handleConfigRoot() {
       configField("toolWrite", "Write", toolWriteLabel, "ESCRIBIENDO", 16) +
       configField("toolEdit", "Edit", toolEditLabel, "EDITANDO", 16) +
       configField("toolAsk", "AskUserQuestion", toolAskLabel, "PREGUNTA", 16) +
-      "<button type='submit' style='padding:12px 24px;background:#22d3ee;"
+      "<button type='submit' id='saveBtn' style='padding:12px 24px;background:#22d3ee;"
       "color:#07090c;border:none;border-radius:8px;font-weight:600'>"
       "Guardar</button>"
       "</form>"
       "<p style='margin-top:24px;font-size:12px;color:#666'>Firmware v" FIRMWARE_VERSION
       " -- <a href='/ota-check' style='color:#22d3ee'>buscar actualizacion ahora</a>"
       "</p>"
+      "<div id='toast' style='position:fixed;left:50%;bottom:24px;"
+      "transform:translateX(-50%);padding:12px 20px;border-radius:8px;"
+      "font-weight:600;opacity:0;transition:opacity .3s;pointer-events:none'></div>"
       // Wires melodyField()'s selects/buttons: picking a preset copies its
       // value into the paired hidden text input (still what actually gets
       // submitted); "Personalizado..." reveals that input instead. On load,
       // each select is pre-set to match the saved value, or to "custom"
-      // (revealing the input) if it doesn't match any preset.
+      // (revealing the input) if it doesn't match any preset. The form
+      // itself submits via fetch() instead of a native POST so saving stays
+      // on this page (a toast confirms it) -- lets you tweak several
+      // things in a row without the page navigating away and losing your
+      // place each time.
       "<script>"
       "function onMelSel(n){var s=document.getElementById(n+'_sel');var i=document.getElementById(n);"
       "if(s.value==='custom'){i.style.display='block';}else{i.value=s.value;i.style.display='none';}}"
       "function testMel(n){var i=document.getElementById(n);"
       "fetch('/preview-sound?m='+encodeURIComponent(i.value));}"
+      "function toast(msg,ok){var t=document.getElementById('toast');t.textContent=msg;"
+      "t.style.background=ok?'#134e2a':'#4c1d1d';t.style.color=ok?'#4ade80':'#f87171';"
+      "t.style.opacity='1';clearTimeout(window._tt);"
+      "window._tt=setTimeout(function(){t.style.opacity='0';},2500);}"
+      "document.getElementById('cfgForm').addEventListener('submit',function(e){"
+      "e.preventDefault();var b=document.getElementById('saveBtn');"
+      "b.disabled=true;b.textContent='Guardando...';"
+      "var fd=new FormData(e.target);var p=new URLSearchParams();"
+      "fd.forEach(function(v,k){p.append(k,v);});"
+      "fetch('/save',{method:'POST',"
+      "headers:{'Content-Type':'application/x-www-form-urlencoded'},body:p.toString()})"
+      ".then(function(r){b.disabled=false;b.textContent='Guardar';"
+      "toast(r.ok?'Guardado':'Error al guardar',r.ok);})"
+      ".catch(function(){b.disabled=false;b.textContent='Guardar';"
+      "toast('Error al guardar',false);});});"
       "window.addEventListener('load',function(){"
       "['workMel','readyMel','qMel'].forEach(function(n){"
       "var s=document.getElementById(n+'_sel');var i=document.getElementById(n);var f=false;"
@@ -647,12 +669,11 @@ void handleConfigSave() {
   saveLabelField("toolWrite", "toolWrite", toolWriteLabel, sizeof(toolWriteLabel));
   saveLabelField("toolEdit", "toolEdit", toolEditLabel, sizeof(toolEditLabel));
   saveLabelField("toolAsk", "toolAsk", toolAskLabel, sizeof(toolAskLabel));
-  configServer.send(
-      200, "text/html",
-      "<!doctype html><html><body style='font-family:-apple-system,sans-serif;"
-      "background:#07090c;color:#4ade80;padding:2rem;text-align:center'>"
-      "<h2>Listo</h2><p style='color:#999'>Ya puedes cerrar esta "
-      "pestana.</p></body></html>");
+  // The device's own /setup page saves via fetch() and shows a toast
+  // in-page instead of navigating here (see handleConfigRoot()'s script);
+  // the flashing wizard's POST is a no-cors fetch() that can't read this
+  // response either way. Plain text is enough for both.
+  configServer.send(200, "text/plain", "OK");
   setupComplete = true;
 }
 
