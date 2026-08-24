@@ -129,7 +129,7 @@ static const unsigned long CONFIG_SERVER_WINDOW_MS = 300000;
 // build is available. The partition table already has two ~1.25MB OTA app
 // slots (app0/app1, confirmed by decoding the compiled partitions.bin) --
 // no repartition/full-erase needed for any already-flashed device.
-#define FIRMWARE_VERSION "1.3.7"
+#define FIRMWARE_VERSION "1.3.8"
 static const char *OTA_MANIFEST_URL =
     "https://claude-api-kappa.vercel.app/firmware/claude-code-monitor-lcd.manifest.json";
 static const char *OTA_BIN_URL =
@@ -266,12 +266,35 @@ int buzzerVolume = 80;
 // shown back correctly in the /setup form). Stops at the first token that
 // doesn't parse as "freq:duration" -- a malformed/partial value (e.g. a
 // user mid-edit) just plays whatever prefix is valid instead of erroring.
+//
+// Parses a plain non-negative decimal integer at *p, advancing *p past the
+// digits it consumed. Used instead of sscanf()/atoi() here and in
+// versionGreater() below -- confirmed via nm --size-sort on the compiled
+// .elf that this project's only sscanf() calls were the sole reason the
+// full newlib scanf family (__ssvfscanf_r + __ssvfiscanf_r, ~16KB) got
+// linked in for two integer parses. Same parsing behavior (missing/
+// malformed digits leave the output at whatever it was initialized to),
+// none of that link-time cost.
+bool parseUInt(const char **p, int *out) {
+  const char *start = *p;
+  int value = 0;
+  while (**p >= '0' && **p <= '9') {
+    value = value * 10 + (**p - '0');
+    (*p)++;
+  }
+  if (*p == start) return false;
+  *out = value;
+  return true;
+}
+
 void playMelody(const char *melody) {
   uint32_t duty = (511UL * (uint32_t)constrain(buzzerVolume, 0, 100)) / 100;
   const char *p = melody;
   while (*p) {
-    int freq = 0, dur = 0, consumed = 0;
-    if (sscanf(p, "%d:%d%n", &freq, &dur, &consumed) != 2 || consumed == 0 || dur <= 0) break;
+    int freq = 0, dur = 0;
+    if (!parseUInt(&p, &freq) || *p != ':') break;
+    p++; // skip ':'
+    if (!parseUInt(&p, &dur) || dur <= 0) break;
     if (freq > 0 && duty > 0) {
       ledcWriteTone(BUZZER_PIN, freq);  // resets duty to ~50% (0x1FF)
       ledcWrite(BUZZER_PIN, duty);      // ...immediately scaled to buzzerVolume
@@ -280,7 +303,6 @@ void playMelody(const char *melody) {
     } else {
       delay(dur);
     }
-    p += consumed;
     while (*p == ',') p++;
   }
 }
@@ -949,10 +971,19 @@ void draw() {
 
 // true if a > b, both "MAJOR.MINOR.PATCH". Missing/malformed fields parse
 // as 0, so this degrades safely rather than crashing on an odd manifest.
+void parseVersion(const char *v, int *maj, int *min, int *patch) {
+  const char *p = v;
+  parseUInt(&p, maj);
+  if (*p == '.') p++;
+  parseUInt(&p, min);
+  if (*p == '.') p++;
+  parseUInt(&p, patch);
+}
+
 bool versionGreater(const char *a, const char *b) {
   int aMaj = 0, aMin = 0, aPatch = 0, bMaj = 0, bMin = 0, bPatch = 0;
-  sscanf(a, "%d.%d.%d", &aMaj, &aMin, &aPatch);
-  sscanf(b, "%d.%d.%d", &bMaj, &bMin, &bPatch);
+  parseVersion(a, &aMaj, &aMin, &aPatch);
+  parseVersion(b, &bMaj, &bMin, &bPatch);
   if (aMaj != bMaj) return aMaj > bMaj;
   if (aMin != bMin) return aMin > bMin;
   return aPatch > bPatch;
