@@ -13,6 +13,7 @@ import {
   writeToPort,
 } from "@/lib/improv";
 import { RESET_ATTEMPTS } from "@/lib/reset-attempts";
+import { findLocalBridge } from "@/lib/whoami";
 
 const MANIFEST_URL = "/firmware/claude-code-monitor-lcd.manifest.json";
 const RESET_LISTEN_TIMEOUT_MS = 3000;
@@ -218,50 +219,18 @@ async function scanNetworks(device: SerialPort): Promise<ScannedNetwork[]> {
   return found;
 }
 
-// Probes a local bridge server's /whoami (see claude-code-monitor-plugin/
-// scripts/bridge-server.js and src/app/api/whoami/route.ts) for this Mac's
-// own LAN IP, so the device's Bridge URL can be filled in and saved
-// automatically instead of asking the user to type their Mac's IP by hand
-// on the device's onboard /setup page.
-async function probeWhoami(
-  url: string,
-  timeoutMs: number,
-): Promise<{ ip: string; port: number; token: string | null } | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { signal: controller.signal });
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (typeof data.ip === "string" && typeof data.port === "number") {
-      return { ip: data.ip, port: data.port, token: typeof data.token === "string" ? data.token : null };
-    }
-    return null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-// Best-effort: tries the plugin bridge (4317) then a plain `npm run dev`
-// (3000) for this Mac's LAN IP, then POSTs whatever it found together with
-// the screen labels to the device's own /save endpoint over the LAN -- the
-// same form the onboard /setup page submits, so the labels save even when
-// no local bridge is running to auto-detect. `no-cors` means we can't read
-// the response, so a resolved fetch is treated as "sent", not as a
-// confirmed save; the manual "Visitar dispositivo" link stays available as
-// a fallback either way.
+// Best-effort: finds this Mac's local bridge, then POSTs whatever it found
+// together with the screen labels to the device's own /save endpoint over
+// the LAN -- the same form the onboard /setup page submits, so the labels
+// save even when no local bridge is running to auto-detect. `no-cors` means
+// we can't read the response, so a resolved fetch is treated as "sent", not
+// as a confirmed save; the manual "Visitar dispositivo" link stays
+// available as a fallback either way.
 async function finishDeviceConfig(
   deviceUrl: string,
   labels: ScreenLabels,
 ): Promise<{ bridgeUrl: string | null }> {
-  const candidates = ["http://localhost:4317/whoami", "http://localhost:3000/api/whoami"];
-  let found: { ip: string; port: number; token: string | null } | null = null;
-  for (const url of candidates) {
-    found = await probeWhoami(url, 6000);
-    if (found) break;
-  }
+  const found = await findLocalBridge();
   const bridgeUrl = found ? `http://${found.ip}:${found.port}` : null;
 
   const params = new URLSearchParams();

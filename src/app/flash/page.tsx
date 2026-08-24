@@ -1,5 +1,6 @@
 import Link from "next/link";
 import ConnectDeviceButton from "@/components/ConnectDeviceButton";
+import BridgeTokenReveal from "@/components/BridgeTokenReveal";
 
 const STEPS = [
   {
@@ -133,9 +134,9 @@ export default function FlashPage() {
               una dirección del tipo <code>buzzy-xxxx.local</code> — ábrala directo en el
               navegador (en Windows hace falta tener Bonjour instalado; en Mac funciona sin nada
               extra). El navegador va a pedir usuario y contraseña — usuario <code>buzzy</code>,
-              contraseña el token del bridge (<code>cat ~/.claude/claude-code-monitor-token</code>{" "}
-              en la Mac que corre el bridge).
+              contraseña el token del bridge.
             </p>
+            <BridgeTokenReveal />
           </div>
           <div>
             <p className="font-semibold text-neutral-300">Fuente del firmware</p>
