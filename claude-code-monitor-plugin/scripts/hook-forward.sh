@@ -30,11 +30,20 @@ fi
 MESSAGE=""
 case "$TYPE" in
   question)
+    # notification_type=idle_prompt fires automatically ~60s after Claude
+    # finishes and is just sitting idle waiting for the next prompt (per
+    # Claude Code's own hook docs) -- it does NOT mean a permission or
+    # question is actually pending. Without this check, that timer alone
+    # flipped the device from "ready" to "question" on every reply the
+    # user took more than a minute to read, with nothing actually waiting
+    # on them. Only a real tool-permission prompt (has $TOOL) or some
+    # other, non-idle notification should count as "question".
+    if [ "$NOTIF_TYPE" = "idle_prompt" ] && [ -z "$TOOL" ]; then
+      exit 0
+    fi
     if [ -n "$TOOL" ]; then
       MESSAGE="Permiso: ${TOOL}"
       [ -n "$TOOL_DETAIL" ] && MESSAGE="${MESSAGE} — ${TOOL_DETAIL}"
-    elif [ "$NOTIF_TYPE" = "idle_prompt" ]; then
-      MESSAGE="Esperando tu respuesta"
     else
       MESSAGE="Claude necesita tu atención"
     fi
