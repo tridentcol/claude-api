@@ -17,8 +17,47 @@
 
 const http = require("http");
 const os = require("os");
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
 
 const PORT = Number(process.env.CLAUDE_MONITOR_PORT) || 4317;
+
+// Shared secret so a physical device (or a webpage) has to prove it was
+// actually paired with this bridge before it can read live Claude Code
+// activity (working directory, commands, file paths...) or inject fake
+// status -- without this, anyone else on the same LAN/WiFi could just GET
+// or POST http://<your-mac-ip>:4317/api/hook directly. Auto-generated on
+// first run into a dotfile both this process and hook-forward.sh (which
+// reads it straight off disk, no network round-trip needed) can reach --
+// zero manual setup step. src/app/api/hook/route.ts reads/writes the same
+// path so the token is identical regardless of which bridge is in use.
+const TOKEN_PATH = path.join(os.homedir(), ".claude", "claude-code-monitor-token");
+
+function loadOrCreateToken() {
+  try {
+    const existing = fs.readFileSync(TOKEN_PATH, "utf8").trim();
+    if (existing) return existing;
+  } catch {
+    // doesn't exist yet -- fall through to generate one
+  }
+  const token = crypto.randomBytes(24).toString("hex");
+  try {
+    fs.mkdirSync(path.dirname(TOKEN_PATH), { recursive: true });
+    fs.writeFileSync(TOKEN_PATH, token + "\n", { mode: 0o600 });
+  } catch (err) {
+    console.error("[claude-code-monitor] couldn't persist auth token:", err.message);
+  }
+  return token;
+}
+
+const AUTH_TOKEN = loadOrCreateToken();
+
+function isAuthorized(req) {
+  const header = req.headers["authorization"] || "";
+  const match = header.match(/^Bearer (.+)$/);
+  return !!match && match[1] === AUTH_TOKEN;
+}
 
 // Picks this machine's LAN-facing IPv4 address, the same one a device on the
 // same network would use to reach this bridge. Used by /whoami so the
@@ -222,14 +261,22 @@ const server = http.createServer((req, res) => {
   if (req.method === "GET" && reqUrl.pathname === "/whoami") {
     const ip = getLanIPv4();
     if (!ip) return send(res, 404, { ok: false, error: "no LAN address found" });
-    return send(res, 200, { ok: true, ip, port: PORT });
+    // The token hands out /api/hook's shared secret over an otherwise-open
+    // endpoint -- fine specifically because this is only ever reached via
+    // http://localhost during the SAME trusted browser-tab pairing flow
+    // that's about to write it into the device's own storage anyway (see
+    // ConnectDeviceButton.tsx's finishDeviceConfig()), not exposed as a
+    // way for a LAN device to self-serve the token later.
+    return send(res, 200, { ok: true, ip, port: PORT, token: AUTH_TOKEN });
   }
 
   if (req.method === "GET" && reqUrl.pathname === "/api/hook") {
+    if (!isAuthorized(req)) return send(res, 401, { ok: false, error: "unauthorized" });
     return send(res, 200, currentState(reqUrl.searchParams.get("project")));
   }
 
   if (req.method === "POST" && req.url === "/api/hook") {
+    if (!isAuthorized(req)) return send(res, 401, { ok: false, error: "unauthorized" });
     let body = "";
     req.on("data", (chunk) => {
       body += chunk;

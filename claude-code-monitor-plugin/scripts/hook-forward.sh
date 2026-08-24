@@ -9,6 +9,14 @@ TYPE="$1"
 PORT="${CLAUDE_MONITOR_PORT:-4317}"
 J=$(cat)
 URL="http://localhost:${PORT}/api/hook"
+# Same file bridge-server.js reads/generates (see its loadOrCreateToken())
+# -- required now that /api/hook rejects unauthenticated POSTs. If it's
+# somehow missing (bridge never started yet), send without it: the POST
+# will just 401 and get dropped, same as any other best-effort failure
+# here, never blocking the real hook.
+TOKEN_FILE="$HOME/.claude/claude-code-monitor-token"
+AUTH_HEADER=""
+[ -r "$TOKEN_FILE" ] && AUTH_HEADER="Authorization: Bearer $(cat "$TOKEN_FILE")"
 
 SESSION_ID=$(echo "$J" | jq -r '.session_id // empty')
 CWD=$(echo "$J" | jq -r '.cwd // empty')
@@ -68,4 +76,8 @@ PAYLOAD=$(jq -n \
    + (if $model != "" then {model: $model} else {} end)
    + (if $message != "" then {message: $message} else {} end)')
 
-(curl -s -m 1 -X POST "$URL" -H "Content-Type: application/json" -d "$PAYLOAD" >/dev/null 2>&1 &)
+if [ -n "$AUTH_HEADER" ]; then
+  (curl -s -m 1 -X POST "$URL" -H "Content-Type: application/json" -H "$AUTH_HEADER" -d "$PAYLOAD" >/dev/null 2>&1 &)
+else
+  (curl -s -m 1 -X POST "$URL" -H "Content-Type: application/json" -d "$PAYLOAD" >/dev/null 2>&1 &)
+fi

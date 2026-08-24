@@ -129,7 +129,7 @@ static const unsigned long CONFIG_SERVER_WINDOW_MS = 300000;
 // build is available. The partition table already has two ~1.25MB OTA app
 // slots (app0/app1, confirmed by decoding the compiled partitions.bin) --
 // no repartition/full-erase needed for any already-flashed device.
-#define FIRMWARE_VERSION "1.3.8"
+#define FIRMWARE_VERSION "1.3.9"
 static const char *OTA_MANIFEST_URL =
     "https://claude-api-kappa.vercel.app/firmware/claude-code-monitor-lcd.manifest.json";
 static const char *OTA_BIN_URL =
@@ -150,6 +150,14 @@ TaskHandle_t pollTaskHandle = nullptr;
 char bridgeUrl[128] = "";
 char savedSsid[64] = "";
 char savedPassword[64] = "";
+// Bearer token the bridge requires on every /api/hook request (48 hex
+// chars from crypto.randomBytes(24) -- see src/lib/monitor-token.ts /
+// bridge-server.js's AUTH_TOKEN). Auto-filled by the /flash wizard from
+// its /whoami probe during pairing, same as bridgeUrl; empty here just
+// means poll requests go out without an Authorization header and the
+// bridge 401s them (lastPollOk goes false, same as any other poll
+// failure -- no separate error UI needed for this).
+char authToken[80] = "";
 // Optional: which project's session this device should show, sent as
 // ?project=<name> on every poll. Empty (the default) keeps the old
 // behavior -- whichever Claude Code session posted to the bridge most
@@ -437,6 +445,7 @@ void handleConfigRoot() {
       "<p style='color:#999;font-size:14px'>WiFi conectado. Un ultimo dato:</p>"
       "<form method='POST' action='/save'>" +
       configField("bridge", "Bridge URL (IP local de tu Mac)", bridgeUrl, "http://192.168.1.50:4317", 127) +
+      configField("token", "Token del bridge (se autocompleta al flashear)", authToken, "", 79) +
       "<p style='color:#999;font-size:14px;margin-top:20px'>Solo si corres varias "
       "sesiones de Claude Code a la vez en ese Mac -- deja vacio para mostrar la "
       "mas reciente, como antes:</p>" +
@@ -553,6 +562,10 @@ void handleConfigSave() {
   if (configServer.hasArg("bridge")) {
     strncpy(bridgeUrl, configServer.arg("bridge").c_str(), sizeof(bridgeUrl) - 1);
     prefs.putString("bridge", bridgeUrl);
+  }
+  if (configServer.hasArg("token")) {
+    strncpy(authToken, configServer.arg("token").c_str(), sizeof(authToken) - 1);
+    prefs.putString("token", authToken);
   }
   // hasArg only (not saveLabelField's "non-empty" gate) -- an empty value
   // here is meaningful: it means "go back to watching the most recent
@@ -820,6 +833,11 @@ void pollOnce() {
     pollDirty = true;
     xSemaphoreGive(pollMutex);
     return;
+  }
+  if (strlen(authToken) > 0) {
+    char authHeader[96];
+    snprintf(authHeader, sizeof(authHeader), "Bearer %s", authToken);
+    http.addHeader("Authorization", authHeader);
   }
   http.setTimeout(3000);
 
@@ -1185,6 +1203,7 @@ void setup() {
   prefs.begin("claude-code-mon", false);
   String savedBridge = prefs.getString("bridge", "");
   savedBridge.toCharArray(bridgeUrl, sizeof(bridgeUrl));
+  prefs.getString("token", authToken).toCharArray(authToken, sizeof(authToken));
   String s1 = prefs.getString("ssid", "");
   s1.toCharArray(savedSsid, sizeof(savedSsid));
   String s2 = prefs.getString("pass", "");

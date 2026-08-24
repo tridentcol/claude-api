@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isAuthorized } from "@/lib/monitor-token";
 
 // Local-only bridge: Claude Code hooks (statusLine + SessionStart/SessionEnd/
 // UserPromptSubmit/PreToolUse/PostToolUse/PostToolUseFailure/PreCompact/
@@ -95,11 +96,17 @@ function currentState(requestedProject: string | null): CodeStatus {
 }
 
 export async function GET(req: NextRequest) {
+  if (!isAuthorized(req.headers.get("authorization"))) {
+    return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 });
+  }
   const requestedProject = req.nextUrl.searchParams.get("project");
   return NextResponse.json(currentState(requestedProject));
 }
 
 export async function POST(req: NextRequest) {
+  if (!isAuthorized(req.headers.get("authorization"))) {
+    return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 });
+  }
   const body = await req.json().catch(() => ({}));
   const type = body.type;
   const key = sessionKey(body);

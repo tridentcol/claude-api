@@ -223,7 +223,10 @@ async function scanNetworks(device: SerialPort): Promise<ScannedNetwork[]> {
 // own LAN IP, so the device's Bridge URL can be filled in and saved
 // automatically instead of asking the user to type their Mac's IP by hand
 // on the device's onboard /setup page.
-async function probeWhoami(url: string, timeoutMs: number): Promise<{ ip: string; port: number } | null> {
+async function probeWhoami(
+  url: string,
+  timeoutMs: number,
+): Promise<{ ip: string; port: number; token: string | null } | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -231,7 +234,7 @@ async function probeWhoami(url: string, timeoutMs: number): Promise<{ ip: string
     if (!res.ok) return null;
     const data = await res.json();
     if (typeof data.ip === "string" && typeof data.port === "number") {
-      return { ip: data.ip, port: data.port };
+      return { ip: data.ip, port: data.port, token: typeof data.token === "string" ? data.token : null };
     }
     return null;
   } catch {
@@ -254,7 +257,7 @@ async function finishDeviceConfig(
   labels: ScreenLabels,
 ): Promise<{ bridgeUrl: string | null }> {
   const candidates = ["http://localhost:4317/whoami", "http://localhost:3000/api/whoami"];
-  let found: { ip: string; port: number } | null = null;
+  let found: { ip: string; port: number; token: string | null } | null = null;
   for (const url of candidates) {
     found = await probeWhoami(url, 6000);
     if (found) break;
@@ -263,6 +266,11 @@ async function finishDeviceConfig(
 
   const params = new URLSearchParams();
   if (bridgeUrl) params.set("bridge", bridgeUrl);
+  // Required for every poll once found -- the bridge now rejects
+  // unauthenticated GET/POST /api/hook (see monitor-token.ts /
+  // bridge-server.js's AUTH_TOKEN). No bridge found means no token either,
+  // which is fine: the device just won't have anything to poll yet.
+  if (found?.token) params.set("token", found.token);
   params.set("project", labels.watchProject);
   params.set("workLbl", labels.workingLabel);
   params.set("readyLbl", labels.readyLabel);

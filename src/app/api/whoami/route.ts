@@ -1,5 +1,6 @@
 import { networkInterfaces } from "os";
 import { NextResponse } from "next/server";
+import { loadOrCreateMonitorToken } from "@/lib/monitor-token";
 
 // Mirrors the plugin bridge's /whoami (claude-code-monitor-plugin/scripts/
 // bridge-server.js) for people running `npm run dev` instead of the plugin.
@@ -26,7 +27,13 @@ export async function GET() {
     return NextResponse.json({ ok: false, error: "no LAN address found" }, { status: 404 });
   }
   return NextResponse.json(
-    { ok: true, ip, port: 3000 },
+    // The token hands out /api/hook's shared secret over an otherwise-open
+    // endpoint -- fine specifically because this is only ever reached via
+    // http://localhost during the SAME trusted browser-tab pairing flow
+    // that's about to write it into the device's own storage anyway (see
+    // ConnectDeviceButton.tsx's finishDeviceConfig()), not exposed as a
+    // way for a LAN device to self-serve the token later.
+    { ok: true, ip, port: 3000, token: loadOrCreateMonitorToken() },
     { headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Private-Network": "true" } },
   );
 }
