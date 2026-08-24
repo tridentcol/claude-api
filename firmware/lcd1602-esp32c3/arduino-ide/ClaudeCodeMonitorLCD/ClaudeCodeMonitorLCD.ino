@@ -11,21 +11,33 @@
 //   - the claude-code-monitor Claude Code plugin (bridge on port 4317), or
 //   - `npm run dev` in the claude-api repo (bridge on port 3000)
 //
-// ---------- WiFi setup: two paths ----------
+// ---------- WiFi setup ----------
 //
-// 1. Improv Wi-Fi (primary, browser-based, no phone needed): flash from
-//    /flash in a browser that supports Web Serial (Chrome/Edge desktop).
-//    Right after flashing, the SAME browser tab offers a WiFi network
-//    picker over the USB cable — no separate access point, no phone. Once
-//    connected, the device serves its own tiny setup page (this is what
-//    the "visit device" link/button points you to) asking for exactly one
-//    more thing: the Bridge URL. Submit it there, done, all in one tab.
+// Improv Wi-Fi, browser-based, over USB: flash from /flash in a browser
+// that supports Web Serial (Chrome/Edge desktop). Right after flashing,
+// the SAME browser tab offers a WiFi network picker over the USB cable.
+// Once connected, the device serves its own tiny setup page (this is what
+// the "visit device" link/button points you to) asking for exactly one
+// more thing: the Bridge URL. Submit it there, done, all in one tab.
 //
-// 2. Captive portal fallback (phone-based, unchanged from before): if the
-//    device can't reach a computer running the Improv step within
-//    IMPROV_WINDOW_MS of a fresh boot (e.g. moved somewhere without a
-//    computer, or credentials were erased), it opens its own WiFi network
-//    named Buzzy-Setup — connect from a phone, same as before.
+// There used to be a second, phone-based path here: a WiFiManager captive
+// portal AP the device opened itself if Improv/USB pairing failed. Removed
+// (2026-08-24) -- confirmed live that WiFiManager's autoConnect() with no
+// second argument opens a completely OPEN access point, and its own config
+// portal has zero HTTP auth (its auth code exists but is hardcoded off:
+// `bool testauth = false; if(!testauth) return;`). Combined with the
+// bridge token added for GET/POST /api/hook, anyone in WiFi range could
+// connect to that open AP, repoint Bridge URL at a server of their own,
+// and have the device hand over its auth token on the very next poll. Not
+// worth the ~39KB of flash either, once Improv/USB pairing got this
+// reliable (mDNS, wide reset-retry window, network scan, BOOT-reconfigure
+// with a visible prompt). If Improv/USB pairing never succeeds, the device
+// now just keeps waiting for it indefinitely instead of falling back to
+// an AP -- see runFirstTimeSetup(). If a saved WiFi network genuinely
+// stops working, ensureWifi() escalates from quiet reconnect() retries to
+// a full WiFi.begin() cycle, forever, no AP either -- the only way back in
+// at that point is BOOT-reconfigure once it's reachable on some network,
+// or a fresh /flash pairing.
 //
 // Once WiFi + Bridge URL are both saved, /setup no longer runs on its own
 // (nothing left to configure on a normal boot). To go back in -- e.g. to
@@ -63,7 +75,7 @@
 //         Buzzer +->GPIO13, -->GND.
 //
 // Required libraries (Arduino IDE > Library Manager): "LiquidCrystal I2C",
-// "ArduinoJson", "WiFiManager", "Improv WiFi Library". Board package:
+// "ArduinoJson", "Improv WiFi Library". Board package:
 // "esp32 by Espressif Systems", board "ESP32 Dev Module". (End users
 // flashing from /flash need none of this — it's only for building from
 // source.)
@@ -79,7 +91,6 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
-#include <WiFiManager.h>
 #include <Wire.h>
 #include <esp_ota_ops.h>
 #include <freertos/FreeRTOS.h>
@@ -103,20 +114,24 @@
 // 30s interval, so the display feels close to real-time.
 static const unsigned long POLL_INTERVAL_MS = 2000;
 static const unsigned long QUESTION_REMINDER_MS = 20000;
-// How long to retry WiFi.reconnect() quietly before giving up and
-// re-opening the captive setup portal.
+// How long to retry the lightweight WiFi.reconnect() before escalating to
+// a full WiFi.begin() cycle (see ensureWifi()) -- no captive-portal
+// fallback exists anymore, see the WiFi setup note above.
 static const unsigned long WIFI_RECONNECT_GRACE_MS = 30000;
-static const char *SETUP_AP_NAME = "Buzzy-Setup";
 // First-time setup only: how long to wait for Improv (browser-over-USB)
-// activity before falling back to the phone-based captive portal. Was
-// 45s -- confirmed live that's not enough: the browser's own reset-retry
-// loop (cycling through several reset waveforms, since this board's
-// auto-reset circuit isn't reliably one-shot) plus normal human time
-// filling in the WiFi form can both easily eat past 45s combined, at
-// which point the device gives up on USB entirely and starts its own
-// Buzzy-Setup AP mid-flow -- WiFiManager's blocking portal
-// loop doesn't service Improv, so any WIFI_SETTINGS sent after that never
-// arrives. 5 minutes matches CONFIG_SERVER_WINDOW_MS below.
+// activity per cycle before showing the "still waiting" screen again. Was
+// 45s originally -- confirmed live that's not enough: the browser's own
+// reset-retry loop (cycling through several reset waveforms, since this
+// board's auto-reset circuit isn't reliably one-shot) plus normal human
+// time filling in the WiFi form can both easily eat past 45s combined.
+// Back when there was still a captive-portal fallback, running out this
+// window meant the device gave up on USB and opened that AP instead,
+// silently dropping any WIFI_SETTINGS sent right after (that portal's own
+// blocking loop didn't service Improv). No such fallback exists anymore --
+// running out this window now just shows a brief status screen and starts
+// another identical window, forever (see runFirstTimeSetup()) -- but 5
+// minutes is still a reasonable per-cycle length, and matches
+// CONFIG_SERVER_WINDOW_MS below.
 static const unsigned long IMPROV_WINDOW_MS = 300000;
 // How long the onboard /setup config page stays reachable waiting for the
 // Bridge URL to be submitted, once WiFi connects via Improv.
@@ -129,7 +144,7 @@ static const unsigned long CONFIG_SERVER_WINDOW_MS = 300000;
 // build is available. The partition table already has two ~1.25MB OTA app
 // slots (app0/app1, confirmed by decoding the compiled partitions.bin) --
 // no repartition/full-erase needed for any already-flashed device.
-#define FIRMWARE_VERSION "1.3.10"
+#define FIRMWARE_VERSION "1.3.11"
 static const char *OTA_MANIFEST_URL =
     "https://claude-api-kappa.vercel.app/firmware/claude-code-monitor-lcd.manifest.json";
 static const char *OTA_BIN_URL =
@@ -690,37 +705,6 @@ bool customConnectWiFi(const char *ssid, const char *password) {
   return WiFi.status() == WL_CONNECTED;
 }
 
-// ---------- Captive portal (fallback setup path, phone-based) ----------
-
-void runSetupPortal() {
-  showLines("SETUP MODE", SETUP_AP_NAME);
-
-  WiFiManagerParameter bridgeParam(
-      "bridge", "Bridge URL (tu Mac, ej http://172.17.0.172:3000)",
-      bridgeUrl, sizeof(bridgeUrl) - 1);
-
-  WiFiManager wm;
-  wm.addParameter(&bridgeParam);
-  wm.setConfigPortalTimeout(300);
-
-  bool connected = wm.autoConnect(SETUP_AP_NAME);
-  if (!connected) {
-    showLines("Setup timed out", "retrying...");
-    delay(2000);
-    return;
-  }
-
-  strncpy(bridgeUrl, bridgeParam.getValue(), sizeof(bridgeUrl) - 1);
-  prefs.putString("bridge", bridgeUrl);
-  // WiFiManager persists WiFi credentials itself via the ESP32's own
-  // WiFi.begin() NVS cache, so a plain WiFi.begin() with no args
-  // reconnects next boot without us tracking ssid/password separately
-  // for this path.
-
-  showLines("WiFi OK", mdnsAddressLine());
-  delay(800);
-}
-
 // Fast path on every boot after the first: try Improv-saved credentials
 // directly, no USB or phone needed if they still work.
 //
@@ -744,71 +728,85 @@ bool tryReconnectSavedWifi() {
   return WiFi.status() == WL_CONNECTED;
 }
 
-// First-time (or failed-reconnect) setup: offer Improv over USB for
-// IMPROV_WINDOW_MS; if nothing happens and WiFi never connects, fall back
-// to the phone-based captive portal so the device stays configurable even
-// away from a computer.
+// First-time (or failed-reconnect) setup: offer Improv over USB, repeating
+// IMPROV_WINDOW_MS-long cycles indefinitely until it succeeds -- no
+// captive-portal fallback (see the WiFi setup note near the top of this
+// file for why it was removed). If USB pairing is genuinely unreachable
+// (device moved somewhere with no computer, or credentials got erased
+// there), it just sits here waiting for someone to plug it into a
+// computer and use /flash, however long that takes.
 void runFirstTimeSetup() {
-  showLines("SETUP MODE", "USB o WiFi...");
-  unsigned long start = millis();
-  while (millis() - start < IMPROV_WINDOW_MS) {
-    improvSerial.handleSerial();
-    if (configServerRunning) {
-      configServer.handleClient();
-      if (setupComplete) return; // done via Improv + onboard webpage
-    }
-    delay(10);
-  }
-
-  if (WiFi.status() == WL_CONNECTED) {
-    // Connected via Improv but the Bridge URL step wasn't finished yet --
-    // keep serving the config page a while longer instead of giving up.
-    unsigned long configStart = millis();
-    while (!setupComplete && millis() - configStart < CONFIG_SERVER_WINDOW_MS) {
+  while (true) {
+    showLines("SETUP MODE", "Conecta por USB");
+    unsigned long start = millis();
+    while (millis() - start < IMPROV_WINDOW_MS) {
       improvSerial.handleSerial();
-      configServer.handleClient();
+      if (configServerRunning) {
+        configServer.handleClient();
+        if (setupComplete) return; // done via Improv + onboard webpage
+      }
       delay(10);
     }
-    return;
-  }
 
-  // No Improv activity, no connection -- fall back to the captive portal.
-  while (WiFi.status() != WL_CONNECTED || strlen(bridgeUrl) == 0) {
-    runSetupPortal();
+    if (WiFi.status() == WL_CONNECTED) {
+      // Connected via Improv but the Bridge URL step wasn't finished yet --
+      // keep serving the config page a while longer instead of giving up.
+      unsigned long configStart = millis();
+      while (!setupComplete && millis() - configStart < CONFIG_SERVER_WINDOW_MS) {
+        improvSerial.handleSerial();
+        configServer.handleClient();
+        delay(10);
+      }
+      if (setupComplete) return;
+    }
+    // Still nothing -- loop back and open another identical window rather
+    // than ever falling back to an unauthenticated AP.
   }
 }
 
-// Transient WiFi drops (router reboot, brief interference) should NOT
-// strand the device in the 5-minute captive setup portal -- that requires
-// a human to walk over and reconfigure it. Retry quietly for
-// WIFI_RECONNECT_GRACE_MS first; only fall back to the portal if the
-// network is genuinely gone (e.g. the password actually changed).
+// Transient WiFi drops (router reboot, brief interference) shouldn't need
+// a human to walk over and reconfigure the device -- retry quietly for
+// WIFI_RECONNECT_GRACE_MS with the lightweight WiFi.reconnect() (resumes
+// the previous association), then escalate to a full WiFi.begin() cycle
+// (same call tryReconnectSavedWifi() makes at boot -- re-does the whole
+// handshake, covers more failure modes than reconnect() alone) and keep
+// retrying that forever. No captive-portal fallback (see the WiFi setup
+// note near the top of this file) -- if the saved credentials have
+// genuinely changed, recovery is the same BOOT-hold -> mDNS -> /setup path
+// used for any other reconfiguration, or a fresh /flash pairing.
 void ensureWifi() {
   if (WiFi.status() == WL_CONNECTED) return;
 
   static unsigned long disconnectedSince = 0;
   static bool wasConnected = true;
+  static bool escalated = false;
 
   if (wasConnected) {
     disconnectedSince = millis();
     wasConnected = false;
+    escalated = false;
     lastPollOk = false;
     Serial.println("WiFi perdido -- reintentando en silencio...");
   }
 
-  WiFi.reconnect();
+  if (!escalated && millis() - disconnectedSince > WIFI_RECONNECT_GRACE_MS) {
+    Serial.println("WiFi no volvio tras 30s -- reintentando con WiFi.begin() completo.");
+    escalated = true;
+  }
+
+  // Once escalated, keep calling WiFi.begin() (not just once -- it's
+  // asynchronous, and one call often isn't enough to know if it'll
+  // succeed) instead of falling back to reconnect() again.
+  if (escalated) {
+    WiFi.begin(savedSsid, savedPassword);
+  } else {
+    WiFi.reconnect();
+  }
   delay(500);
 
   if (WiFi.status() == WL_CONNECTED) {
     Serial.println("WiFi reconectado.");
     wasConnected = true;
-    return;
-  }
-
-  if (millis() - disconnectedSince > WIFI_RECONNECT_GRACE_MS) {
-    Serial.println("WiFi no volvio tras 30s -- abriendo portal de setup.");
-    runSetupPortal();
-    wasConnected = true; // restart the grace timer after the portal attempt
   }
 }
 

@@ -110,14 +110,14 @@ export default function FlashPage() {
             </p>
           </div>
           <div>
-            <p className="font-semibold text-neutral-300">Reconfigurar sin computadora a mano</p>
+            <p className="font-semibold text-neutral-300">Si el emparejamiento por USB no funciona</p>
             <p className="mt-1">
-              Si el dispositivo no logra conectarse por USB en el primer minuto, abre su propia red
-              WiFi (<code>Buzzy-Setup</code>) como respaldo — conéctate desde un
-              celular para configurarlo igual que antes. Importante: no mantengas el botón{" "}
-              <strong>BOOT</strong> presionado mientras conectas el cable — eso lo manda a modo de
-              flasheo y el firmware nunca arranca. Conecta el cable primero, y recién cuando ya
-              esté conectado, presiona y mantén BOOT unos 3 segundos.
+              El dispositivo se queda esperando indefinidamente en modo Improv — no abre ninguna red
+              propia como respaldo (esa opción existía antes, pero la quitamos: era una red WiFi
+              abierta sin ninguna contraseña ni autenticación en su portal de configuración,
+              accesible para cualquiera en el rango). Vuelve a intentar el flasheo desde{" "}
+              <code>/flash</code> las veces que haga falta — el reintento automático de reset ya
+              cubre la mayoría de los casos.
             </p>
           </div>
           <div>
